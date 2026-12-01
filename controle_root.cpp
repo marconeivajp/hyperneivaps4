@@ -302,9 +302,36 @@ void lerNome_PronunciationXML(const char* cusa, char* nomeSaida) {
     }
 }
 
+#ifdef HN_ANDROID
+// Voltar (ou SAIR) na tela principal: fechar o app, ir para a tela inicial do Android sem fechar, ou cancelar.
+// Usa o painel de opções comum; a Bolinha fecha o painel (= cancelar). "Tela inicial" deixa o app aberto
+// no fundo (o painel é estreito para um texto maior).
+extern "C" void hnPlatIrParaInicio(void);
+extern "C" void hnPlatFecharApp(void);
+static const char* const SAIR_FECHAR = "Fechar o app";
+void abrirPerguntaSair() {
+    extern bool showOpcoes; extern int selOpcao, totalOpcoes, offOpcao; extern const char* listaOpcoes[150];
+    listaOpcoes[0] = SAIR_FECHAR;
+    listaOpcoes[1] = "Tela inicial";
+    listaOpcoes[2] = "Cancelar";
+    totalOpcoes = 3; selOpcao = 0; offOpcao = 0; showOpcoes = true;
+}
+static bool responderPerguntaSair() {
+    extern bool showOpcoes; extern int selOpcao; extern const char* listaOpcoes[150];
+    if (!showOpcoes || listaOpcoes[0] != SAIR_FECHAR) return false;
+    showOpcoes = false;
+    if (selOpcao == 0) hnPlatFecharApp();
+    else if (selOpcao == 1) hnPlatIrParaInicio();
+    return true;
+}
+#endif
+
 void acaoCross_Root() {
     extern bool showOpcoes; extern int selOpcao; extern void acaoArquivo(int);
     if (menuAtual == MENU_MIDIA && showOpcoes) { acaoArquivo(selOpcao); return; }
+#ifdef HN_ANDROID
+    if (menuAtual == ROOT && responderPerguntaSair()) return;
+#endif
     if (visualizandoMidiaImagem) { fullscreenMidia = !fullscreenMidia; if (!fullscreenMidia) { zoomMidia = 1.0f; panMidiaX = 0; panMidiaY = 0; } return; }
     if (visualizandoMidiaTexto) return;
 
@@ -326,10 +353,13 @@ void acaoCross_Root() {
         else if (sel == 2) { preencherMenuBaixar(); sel = 0; off = 0; }
         else if (sel == 3) { preencherMenuEditar(); sel = 0; off = 0; }
         else if (sel == 4) { preencherExplorerHome(); sel = 0; off = 0; }
-        else if (sel == 5) { preencherMenuExtra(); sel = 0; off = 0; }
+        else if (sel == 5) { extern void extraAbrirInicio(); extraAbrirInicio(); sel = 0; off = 0; }
         else if (sel == 6) { preencherMenuInformacao(); sel = 0; off = 0; }
         else if (sel == 7) { extern void abrirConquistas(); abrirConquistas(); }
         else if (sel == 8) { abrirEscritorio3D(); }
+#ifdef HN_ANDROID
+        else if (sel == 9) abrirPerguntaSair();
+#endif
     }
 
     else if (menuAtual == MENU_TIPO_JOGO) {

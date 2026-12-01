@@ -12,7 +12,9 @@
 #include <time.h>
 #include <stdarg.h>
 #include <pthread.h>
+#if defined(__x86_64__)
 #include <emmintrin.h>
+#endif
 #include <orbis/libkernel.h>
 #include <orbis/AudioOut.h>
 #include <orbis/UserService.h>
@@ -25,6 +27,9 @@ extern "C" {
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libavutil/error.h>
+#ifdef HN_ANDROID
+#include <libavcodec/mediacodec.h>
+#endif
 }
 
 #include "video.h"
@@ -201,7 +206,7 @@ static inline T lerCompartilhado(const T& valor) { return *(const volatile T*)&v
 // Quando as threads do último vídeo terminaram (pararVideo). O Telegram consulta para a troca.
 uint64_t videoFimUs = 0;
 
-#ifndef _WIN32   // só no PS4: o link do build_pkg passa --wrap para estas quatro funções
+#if !defined(_WIN32) && !defined(HN_ANDROID)   // só no PS4 (o crash ao criar threads é do console): o link do build_pkg passa --wrap para estas quatro funções
 // ==========================================
 // THREADS REAPROVEITADAS (ld.lld --wrap=pthread_create,pthread_join,pthread_detach,pthread_cancel)
 // ==========================================
@@ -773,6 +778,9 @@ void atenderFimDeVideo() {
 }
 
 static void* threadDemux(void*) {
+#ifdef HN_ANDROID
+    pthread_setname_np(pthread_self(), "hn_demux");   // aparece no top/logcat do Android
+#endif
     AVPacket* pkt = av_packet_alloc();
     int errosSeguidos = 0;
 
@@ -915,6 +923,9 @@ static void receberFrames(AVFrame* frame) {
 }
 
 static void* threadVideo(void*) {
+#ifdef HN_ANDROID
+    pthread_setname_np(pthread_self(), "hn_video");   // aparece no top/logcat do Android
+#endif
     AVFrame* frame = av_frame_alloc();
 
     while (frame && !pararThreads) {
@@ -950,7 +961,18 @@ static void* threadVideo(void*) {
             continue;
         }
 
+#ifdef HN_ANDROID
+        // MediaCodec: com a entrada cheia o envio devolve EAGAIN; o pacote não pode ser perdido (o H.264
+        // quebraria até o próximo quadro-chave). Tira os quadros prontos e tenta de novo.
+        while (e.serial == serialAtual && !pararThreads) {
+            int r = avcodec_send_packet(pCodecCtx, e.pkt);
+            if (r == AVERROR(EAGAIN)) { receberFrames(frame); sceKernelUsleep(1000); continue; }
+            if (r == 0) receberFrames(frame);
+            break;
+        }
+#else
         if (e.serial == serialAtual && avcodec_send_packet(pCodecCtx, e.pkt) == 0) receberFrames(frame);
+#endif
         av_packet_free(&e.pkt);
     }
 
@@ -999,6 +1021,9 @@ static void escreverAnelAudio(const int16_t* amostras, int quantidade, int seria
 }
 
 static void* threadAudio(void*) {
+#ifdef HN_ANDROID
+    pthread_setname_np(pthread_self(), "hn_audio");   // aparece no top/logcat do Android
+#endif
     AVFrame* frame = av_frame_alloc();
     int serial = serialAtual;
     double descartarAte = 0.0, ptsProximo = 0.0;
@@ -1049,6 +1074,24 @@ static void* threadAudio(void*) {
 // ==========================================
 // CONVERSÃO DE COR E ESCALA
 // ==========================================
+#ifdef HN_ANDROID
+// Android: quadros YUV 4:2:0 (software ou MediaCodec) vão direto para uma textura da GPU, que converte a
+// cor e escala; na tela fica um buraco transparente e a interface (barra, legendas, PiP) por cima. A CPU
+// do aparelho (TV armv7) não dá conta de converter 1920x1080 em BGRA a cada quadro. Os demais formatos
+// (10 bits, 4:2:2...) seguem o caminho do PS4.
+extern "C" void hnPlatVideoCamada(const uint32_t* tela, int formato, int largura, int altura, const uint8_t* const planos[3],
+    const int passos[3], int modoCor, int dx, int dy, int dw, int dh);
+extern "C" void hnPlatVideoCamadaDesligar(void);
+extern "C" void hnPlatVideoSuperficieUsar(const uint32_t* tela, int dx, int dy, int dw, int dh);
+static inline bool quadroVaiParaGpu(const AVFrame* f) {
+    return f && (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P || f->format == AV_PIX_FMT_NV12 ||
+        f->format == AV_PIX_FMT_MEDIACODEC) && f->width > 0 && f->height > 0;
+}
+static bool ultimoFlipGpu = false;   // o último flip já tem o buraco do vídeo no lugar certo
+static int espacoDeCor(const AVFrame* frame);
+// tela NULL: só troca o quadro da camada (a interface na tela não mudou e nem precisa de flip).
+static void enviarQuadroGpu(const uint32_t* tela, int dw, int dh, int dx, int dy);
+#endif
 static struct SwsContext* criarContextoSws(int srcW, int srcH, int srcFmt, int dstW, int dstH, int dstFmt, int threads) {
     struct SwsContext* contexto = sws_alloc_context();
     if (!contexto) return NULL;
@@ -1103,6 +1146,24 @@ static int espacoDeCor(const AVFrame* frame) {
     if (frame->colorspace == AVCOL_SPC_SMPTE170M || frame->colorspace == AVCOL_SPC_BT470BG) return SWS_CS_ITU601;
     return frame->height >= 600 ? SWS_CS_ITU709 : SWS_CS_ITU601;
 }
+
+#ifdef HN_ANDROID
+static void enviarQuadroGpu(const uint32_t* tela, int dw, int dh, int dx, int dy) {
+    const AVFrame* f = frameAtual;
+    if (f->format == AV_PIX_FMT_MEDIACODEC) {
+        // MediaCodec com superfície: exibir é devolver o buffer com render=1 (vai direto ao plano de vídeo).
+        // Pode ser chamado de novo para o mesmo quadro: a segunda devolução não faz nada.
+        if (f->data[3]) av_mediacodec_release_buffer((AVMediaCodecBuffer*)f->data[3], 1);
+        hnPlatVideoSuperficieUsar(tela, dx, dy, dw, dh);
+        return;
+    }
+    int espaco = espacoDeCor(f);
+    int modoCor = (f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG) ? 2 : espaco == SWS_CS_ITU709 ? 1 : 0;
+    const uint8_t* planos[3] = { f->data[0], f->data[1], f->data[2] };
+    int passos[3] = { f->linesize[0], f->linesize[1], f->linesize[2] };
+    hnPlatVideoCamada(tela, f->format == AV_PIX_FMT_NV12 ? 1 : 0, f->width, f->height, planos, passos, modoCor, dx, dy, dw, dh);
+}
+#endif
 
 static bool conversorServePara(const AVFrame* src, int dw, int dh) {
     const ConversorVideo* c = &conversor;
@@ -1168,6 +1229,9 @@ static bool converterFrame(AVFrame* src, AVFrame* destino) {
 
 // Deixa a imagem de frameAtual pronta: normalmente ela já foi convertida antes da hora.
 static bool imagemDoFrameAtual(int dw, int dh, bool frameNovo) {
+#ifdef HN_ANDROID
+    if (quadroVaiParaGpu(frameAtual)) return true;
+#endif
     if (numeroFrameAtual != 0 && numeroFrameAtual == numeroFrameAdiantado && conversorServePara(frameAtual, dw, dh)) {
         conversor.imagemAtual ^= 1;
         numeroFrameAdiantado = 0;
@@ -1182,6 +1246,9 @@ static bool imagemDoFrameAtual(int dw, int dh, bool frameNovo) {
 // Assim, na hora de exibir só resta copiar a imagem para a tela, e o vsync não é perdido.
 static void adiantarConversao() {
     if (!frameAtual || !conversor.valido) return;
+#ifdef HN_ANDROID
+    if (quadroVaiParaGpu(frameAtual)) return;
+#endif
 
     int cabeca = __atomic_load_n(&filaFramesCabeca, __ATOMIC_RELAXED);
     if (cabeca == __atomic_load_n(&filaFramesCauda, __ATOMIC_ACQUIRE)) return;
@@ -1201,18 +1268,25 @@ static uint32_t* faixaControles = NULL;
 // Os buffers de saída são write-combining: a escrita em bloco que não passa pelo cache é a rápida.
 static inline void copiarPixels(uint32_t* destino, const uint32_t* origem, int pixels) {
     while (pixels > 0 && ((uintptr_t)destino & 15)) { *destino++ = *origem++; pixels--; }
+#if !defined(__x86_64__)
+    memcpy(destino, origem, (size_t)pixels * 4); return;   // ARM (Android): memória comum
+#endif
+#if defined(__x86_64__)
     for (; pixels >= 8; pixels -= 8, destino += 8, origem += 8) {
         __m128i a = _mm_loadu_si128((const __m128i*)origem);
         __m128i b = _mm_loadu_si128((const __m128i*)(origem + 4));
         _mm_stream_si128((__m128i*)destino, a);
         _mm_stream_si128((__m128i*)(destino + 4), b);
     }
+#endif
     while (pixels-- > 0) *destino++ = *origem++;
 }
 
 static inline void preencherPreto(uint32_t* destino, int pixels) {
+#if defined(__x86_64__)
     const __m128i preto = _mm_set1_epi32((int)0xFF000000);
     for (; pixels >= 4; pixels -= 4, destino += 4) _mm_stream_si128((__m128i*)destino, preto);
+#endif
     while (pixels-- > 0) *destino++ = 0xFF000000;
 }
 
@@ -1221,6 +1295,13 @@ static void desenharImagemVideo(uint32_t* tela, int dw, int dh, int dx, int dy) 
     int x1 = dx + dw > 1920 ? 1920 - dx : dw;
     int y1 = dy + dh > 1080 ? 1080 - dy : dh;
     if (x1 <= x0) return;
+#ifdef HN_ANDROID
+    if (quadroVaiParaGpu(frameAtual)) {
+        for (int y = y0; y < y1; y++) memset(tela + (dy + y) * 1920 + dx + x0, 0, (size_t)(x1 - x0) * 4);
+        enviarQuadroGpu(tela, dw, dh, dx, dy);
+        return;
+    }
+#endif
 
     const AVFrame* imagem = conversor.imagens[conversor.imagemAtual];
     const uint8_t* origem = imagem->data[0];
@@ -1238,6 +1319,9 @@ static void desenharFaixaControles(uint32_t* tela, bool temImagem, int dw, int d
     if (!faixaControles) return;
 
     const AVFrame* imagem = temImagem ? conversor.imagens[conversor.imagemAtual] : NULL;
+#ifdef HN_ANDROID
+    if (quadroVaiParaGpu(frameAtual)) imagem = NULL;   // não há imagem BGRA: o vídeo está na textura
+#endif
     for (int y = 0; y < altura; y++) {
         uint32_t* linha = faixaControles + y * 1920;
         memset(linha, 0, 1920 * 4);
@@ -1248,6 +1332,15 @@ static void desenharFaixaControles(uint32_t* tela, bool temImagem, int dw, int d
         }
         // Começa sem escurecer para a faixa não ter borda visível sobre o vídeo.
         uint32_t brilho = y < 70 ? 256 - (uint32_t)(y * 110 / 70) : 146 - (uint32_t)((y - 70) * 106 / (altura - 70));
+#ifdef HN_ANDROID
+        if (temImagem && quadroVaiParaGpu(frameAtual)) {   // vídeo na GPU: preto translúcido por cima
+            uint32_t alfa = (256 - brilho) * 255 / 256;
+            int x0 = dx < 0 ? 0 : dx, x1 = dx + dw > 1920 ? 1920 : dx + dw;
+            bool dentro = origemY >= 0 && origemY < dh;
+            for (int x = 0; x < 1920; x++) linha[x] = (dentro && x >= x0 && x < x1) ? (alfa << 24) : 0xFF000000;
+            continue;
+        }
+#endif
         for (int x = 0; x < 1920; x++) {
             uint32_t px = linha[x];
             linha[x] = 0xFF000000 | ((((px & 0xFF00FF) * brilho) >> 8) & 0xFF00FF) | ((((px & 0x00FF00) * brilho) >> 8) & 0x00FF00);
@@ -1390,7 +1483,11 @@ static void passoApresentador() {
 
     // Enquanto não houver o que mostrar, a tela anterior continua lá (sem piscar em preto).
     if (pip ? !camadaAtual : !frameAtual) {
+#ifdef HN_ANDROID
+        if (true) sceKernelUsleep(2000);   // Android: a thread do SDL já apresenta a cada vsync
+#else
         if (!graficosRepetirFlip()) sceKernelUsleep(2000);
+#endif
         else sceKernelUsleep(1000);
         return;
     }
@@ -1410,12 +1507,25 @@ static void passoApresentador() {
     bool redesenhar = frameNovo || camadaNova || geometriaMudou || pip != ultimoPip || legendaMudou ||
         overlay != ultimoOverlay || (overlay && (apresentadorTick & 1) == 0);
     if (!redesenhar) {
+#ifdef HN_ANDROID
+        bool repetiu = false;   // Android: sem repetir o flip (cada flip compara 8 MB)
+#else
         bool repetiu = graficosRepetirFlip();
+#endif
         adiantarConversao();
         sceKernelUsleep(repetiu ? 1000 : 2000);
         return;
     }
 
+#ifdef HN_ANDROID
+    // Só o quadro de vídeo mudou e a interface é a mesma do último flip: manda só o YUV para a GPU.
+    if (ultimoFlipGpu && frameNovo && quadroVaiParaGpu(frameAtual) && !camadaNova && !geometriaMudou && pip == ultimoPip &&
+        !legendaMudou && overlay == ultimoOverlay && !overlay) {
+        enviarQuadroGpu(NULL, dw, dh, dx, dy);
+        estatExibidos = estatExibidos + 1;
+        return;
+    }
+#endif
     bool temImagem = frameAtual && imagemDoFrameAtual(dw, dh, frameNovo);
 
     uint64_t inicioComposicao = sceKernelGetProcessTime();
@@ -1444,8 +1554,15 @@ static void passoApresentador() {
         desenharMenuPlayerVideo(tela);
     }
 
+#if defined(__x86_64__)
     _mm_sfence();
+#else
+    __sync_synchronize();
+#endif
     graficosFlip();
+#ifdef HN_ANDROID
+    ultimoFlipGpu = temImagem && quadroVaiParaGpu(frameAtual);
+#endif
     estatComporUs = estatComporUs + (sceKernelGetProcessTime() - inicioComposicao);
     if (frameNovo) estatExibidos = estatExibidos + 1;
 
@@ -1456,6 +1573,9 @@ static void passoApresentador() {
 }
 
 static void* threadApresentador(void*) {
+#ifdef HN_ANDROID
+    pthread_setname_np(pthread_self(), "hn_apres");   // aparece no top/logcat do Android
+#endif
     scePthreadSetprio(scePthreadSelf(), PRIORIDADE_APRESENTADOR);
 
     while (!apresentadorSair) {
@@ -1478,6 +1598,9 @@ void definirApresentacaoVideo(bool naTela) {
         camadaAtual = NULL;
         carimboFundo[0] = 0; carimboFundo[1] = 0;
         ultimoDw = 0; ultimoDh = 0;
+#ifdef HN_ANDROID
+        ultimoFlipGpu = false;
+#endif
         relogioUltimoUs = sceKernelGetProcessTime();
         apresentadorAtivo = true;
         return;
@@ -1486,6 +1609,9 @@ void definirApresentacaoVideo(bool naTela) {
     apresentadorAtivo = false;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     while (__atomic_load_n(&apresentadorEmPasso, __ATOMIC_SEQ_CST)) sceKernelUsleep(500);
+#ifdef HN_ANDROID
+    hnPlatVideoCamadaDesligar();
+#endif
     graficosSairApresentacao();
 }
 
@@ -1532,6 +1658,9 @@ static void liberarRecursosVideo() {
     if (swr_ctx) swr_free(&swr_ctx);
     if (aCodecCtx) avcodec_free_context(&aCodecCtx);
     if (audio_out_buffer) { av_free(audio_out_buffer); audio_out_buffer = NULL; }
+#ifdef HN_ANDROID
+    if (pCodecCtx && pCodecCtx->hwaccel_context) av_mediacodec_default_free(pCodecCtx);   // contexto e referência da superfície
+#endif
     if (pCodecCtx) avcodec_free_context(&pCodecCtx);
     if (pFormatCtx) avformat_close_input(&pFormatCtx);
 
@@ -1574,6 +1703,13 @@ void retomarVideoAposTela() {
     video_pausado_por_tela = false;
 }
 
+#ifdef HN_ANDROID
+extern "C" void* hnPlatVideoSuperficie(void);
+static enum AVPixelFormat formatoMediacodec(AVCodecContext*, const enum AVPixelFormat* f) {
+    for (const enum AVPixelFormat* p = f; *p != AV_PIX_FMT_NONE; p++) if (*p == AV_PIX_FMT_MEDIACODEC) return *p;
+    return f[0];
+}
+#endif
 static bool videoForcarUmaThread = false;   // iniciarVideoMP4: memória entre 100 e 125 MB
 static bool decodificadorTravou = false;   // reservado: a abertura com prazo em outra thread (4.11) derrubava o app
 
@@ -1597,6 +1733,40 @@ static bool abrirDecodificadorVideo() {
         if (videoForcarUmaThread && threads > 1) threads = 1;
     }
 
+#ifdef HN_ANDROID
+    // Android: decodificação por hardware (MediaCodec) quando o aparelho tem; se não abrir, software.
+    {
+        const char* nomeHw = NULL;
+        switch (stream->codecpar->codec_id) {
+        case AV_CODEC_ID_H264: nomeHw = "h264_mediacodec"; break;
+        case AV_CODEC_ID_HEVC: nomeHw = "hevc_mediacodec"; break;
+        case AV_CODEC_ID_MPEG4: nomeHw = "mpeg4_mediacodec"; break;
+        case AV_CODEC_ID_VP8: nomeHw = "vp8_mediacodec"; break;
+        case AV_CODEC_ID_VP9: nomeHw = "vp9_mediacodec"; break;
+        default: break;
+        }
+        struct stat semHw;   // diagnóstico: com este arquivo, sempre software
+        if (stat("/data/HyperNeiva/sem_mediacodec.txt", &semHw) == 0) nomeHw = NULL;
+        const AVCodec* hw = nomeHw ? avcodec_find_decoder_by_name(nomeHw) : NULL;
+        // Só com a superfície de vídeo: copiar a saída do MediaCodec pela CPU (sem superfície) era mais lento
+        // que o software na TV (20 fps em 720p contra 24 do software).
+        void* superficie = hw ? hnPlatVideoSuperficie() : NULL;
+        if (hw && superficie) {
+            pCodecCtx = avcodec_alloc_context3(hw);
+            AVMediaCodecContext* mc = pCodecCtx ? av_mediacodec_alloc_context() : NULL;
+            if (pCodecCtx && mc && av_mediacodec_default_init(pCodecCtx, mc, superficie) >= 0) {
+                avcodec_parameters_to_context(pCodecCtx, stream->codecpar);
+                pCodecCtx->pkt_timebase = stream->time_base;
+                pCodecCtx->get_format = formatoMediacodec;
+                if (avcodec_open2(pCodecCtx, hw, NULL) >= 0) { logVideoInfo("MediaCodec %s com superficie", nomeHw); return true; }
+            }
+            if (pCodecCtx) { av_mediacodec_default_free(pCodecCtx); avcodec_free_context(&pCodecCtx); }
+            else if (mc) av_free(mc);
+            logVideoInfo("MediaCodec %s nao abriu: decodificando em software", nomeHw);
+        }
+        else if (hw) logVideoInfo("sem superficie de video: decodificando em software");
+    }
+#endif
     // O decodificador roda fora do loop principal, então a latência das threads por quadro é
     // só alguns quadros a mais de espera na abertura, e nunca segura a tela.
     for (int tentativa = 0; tentativa < 2; tentativa++) {
@@ -1688,7 +1858,7 @@ void iniciarVideoMP4(const char* caminho) {
 
     // A troca rápida de vídeo (episódio seguinte) caía ao criar threads: ver "THREADS
     // REAPROVEITADAS" no começo do arquivo. Esperar 6 s não resolvia (4.20).
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(HN_ANDROID)
     {
         int total; unsigned criadas, reusos, diretas;
         hnPoolInfo(&total, &criadas, &reusos, &diretas);

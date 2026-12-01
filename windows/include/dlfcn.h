@@ -1,0 +1,16 @@
+// dlopen/dlsym sobre LoadLibrary/GetProcAddress (núcleos de emulador em .dll).
+#pragma once
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define RTLD_LAZY 1
+#define RTLD_NOW 2
+#define RTLD_LOCAL 0
+#define RTLD_GLOBAL 0x100
+void* dlopen(const char* arquivo, int modo);
+void* dlsym(void* lib, const char* nome);
+int dlclose(void* lib);
+const char* dlerror(void);
+#ifdef __cplusplus
+}
+#endif

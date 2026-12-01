@@ -31,6 +31,10 @@ void preencherRoot() {
     strcpy(nomes[7], "CONQUISTAS");
     strcpy(nomes[8], "ESCRITORIO 3D");
     totalItens = 9;
+#ifdef HN_ANDROID
+    strcpy(nomes[9], "SAIR");
+    totalItens = 10;
+#endif
     menuAtual = ROOT;
 }
 
@@ -42,6 +46,9 @@ void preencherMenuJogar() {
     menuAtual = MENU_TIPO_JOGO;
 }
 
+#ifdef HN_ANDROID
+extern "C" { bool hnPlatAcessoArquivos(void); void hnPlatAtualizarPastas(void); int hnPlatTotalRemoviveis(void); }
+#endif
 void preencherExplorerHome() {
     memset(nomes, 0, sizeof(nomes));
     strcpy(nomes[0], "Hyper Neiva");
@@ -49,6 +56,16 @@ void preencherExplorerHome() {
     strcpy(nomes[2], "USB0");
     strcpy(nomes[3], "USB1");
     totalItens = 4;
+#ifdef HN_ANDROID
+    // No Android a "/" não pode ser lida por apps: a Raiz vira a memória interna (/mnt/interno).
+    hnPlatAtualizarPastas();
+    bool acesso = hnPlatAcessoArquivos();
+    strcpy(nomes[1], acesso ? "Memoria interna" : "Memoria interna (so a pasta do app)");
+    int nr = hnPlatTotalRemoviveis();
+    strcpy(nomes[2], nr >= 1 ? "Cartao / Pendrive" : "USB0 (sem pendrive)");
+    strcpy(nomes[3], nr >= 2 ? "Pendrive 2" : "USB1 (sem pendrive)");
+    if (!acesso) { strcpy(nomes[4], "Liberar acesso a todos os arquivos"); totalItens = 5; }
+#endif
     menuAtual = MENU_EXPLORAR_HOME;
 }
 
@@ -258,7 +275,7 @@ static const Conquista conquistas[] = {
     { "editor", 5, "Artista", "Em EXTRA, abra Editor de imagem, ou aperte X numa imagem no EXPLORAR e escolha editar imagem. L1 e R1 trocam a ferramenta, o touchpad desenha e Options abre o menu de salvar." },
     { "tempo", 5, "Meteorologista", "Em EXTRA, abra Previsão do tempo. Quadrado adiciona uma cidade pelo nome, Triângulo tira, cima e baixo trocam de cidade." },
     { "tg_chave", 5, "Telegram: criar a chave", "No PC, entre em my.telegram.org, abra API development tools e crie um app. Grave /data/HyperNeiva/telegram/api.txt no PS4 pelo FTP: api_id na primeira linha e api_hash na segunda." },
-    { "tg_abrir", 5, "Telegram: abrir", "Em EXTRA, escolha Telegram. Sem o arquivo api.txt, o app avisa que falta a chave." },
+    { "tg_abrir", 5, "Telegram: abrir", "Em EXTRA, escolha Telegram. Sem a chave, o app abre a tela para preencher api_id e api_hash." },
     { "tg_login", 5, "Telegram: entrar", "Aperte X, digite o telefone com DDI, como +5511999998888, e depois o código que chega no seu Telegram." },
 
     { "info", 6, "Conheça o app", "No menu inicial, escolha INFORMACOES." },

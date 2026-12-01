@@ -5,7 +5,7 @@
 #include <sys/stat.h>
 #include <pthread.h>
 #include <stdarg.h>
-#ifndef _WIN32
+#ifndef HN_WIN_ANTIGO
 #include <unistd.h>
 #endif
 #include <time.h> 
@@ -16,7 +16,7 @@
 #endif
 #endif
 
-#ifndef _WIN32
+#ifndef HN_WIN_ANTIGO
 #include <orbis/libkernel.h>
 #include <orbis/AudioOut.h>
 #include <orbis/UserService.h>
@@ -111,11 +111,11 @@ void salvarConfiguracaoAudio() {
         fwrite(&pausado, 1, sizeof(int), f);
 
         fflush(f);
-#ifndef _WIN32
+#ifndef HN_WIN_ANTIGO
         fsync(fileno(f));
 #endif
         fclose(f);
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
         remove(destino);
 #endif
         rename(temporario, destino);
@@ -264,14 +264,17 @@ static size_t lerEm48k(drwav* wav, drmp3* mp3, uint64_t posicao, int16_t* saida,
 
 // Funções de rádio movidas para audio_radio.cpp
 
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
 SDL_AudioDeviceID winAudioDevice = 0;
 #endif
 
 void misturarFalaIA(int16_t* saida, int amostras);   // network.cpp
 
 static void* audioThreadFunc(void* argp) {
-#ifndef _WIN32
+#ifdef HN_ANDROID
+    pthread_setname_np(pthread_self(), "hn_som");
+#endif
+#ifndef HN_WIN_ANTIGO
     // Cada bloco de som dura 5 ms: com as threads do vídeo ocupando os núcleos, esta thread
     // precisa de prioridade para não falhar (256 = máxima, 700 = padrão).
     scePthreadSetprio(scePthreadSelf(), 300);
@@ -320,7 +323,7 @@ static void* audioThreadFunc(void* argp) {
     }
 
     while (audioRodando) {
-#ifndef _WIN32
+#ifndef HN_WIN_ANTIGO
         if (audioPort < 0) {
             audioPort = sceAudioOutOpen(userId, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, 256, 48000, ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
         }
@@ -394,7 +397,7 @@ static void* audioThreadFunc(void* argp) {
             misturarAudioVideo(pSampleData, 256);
             misturarAudioEmulador(pSampleData, 256);
             misturarFalaIA(pSampleData, 256);   // voz da IA (network.cpp)
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
             if (winAudioDevice > 0) {
                 SDL_QueueAudio(winAudioDevice, pSampleData, 256 * 2 * sizeof(int16_t));
                 while (SDL_GetQueuedAudioSize(winAudioDevice) > 48000 * 2 * sizeof(int16_t) * 0.15) {
@@ -505,7 +508,7 @@ static void* audioThreadFunc(void* argp) {
         misturarAudioVideo(pSampleData, 256);
         misturarAudioEmulador(pSampleData, 256);
         misturarFalaIA(pSampleData, 256);   // voz da IA (network.cpp)
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
         if (winAudioDevice > 0) {
             SDL_QueueAudio(winAudioDevice, pSampleData, 256 * 2 * sizeof(int16_t));
             while (SDL_GetQueuedAudioSize(winAudioDevice) > 48000 * 2 * sizeof(int16_t) * 0.15) {
@@ -521,7 +524,7 @@ static void* audioThreadFunc(void* argp) {
     else if (currentAudioType == AUDIO_MP3) drmp3_uninit(&mp3);
     else if (currentAudioType == AUDIO_STREAM) pararRadioStreaming();
     currentAudioType = AUDIO_NONE;
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
     if (winAudioDevice > 0) SDL_CloseAudioDevice(winAudioDevice);
 #else
     sceAudioOutClose(audioPort);
@@ -612,4 +615,4 @@ void tocarMusicaAnterior() {
     else if (estavaParado) {
         strcpy(musicaAtual, "PARADO");
     }
-}
+}

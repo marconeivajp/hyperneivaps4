@@ -27,6 +27,7 @@ static int advance_utf8(const char* str, int num_chars) {
     return idx;
 }
 
+extern int hnQuadroW, hnQuadroH;
 int medirLarguraTexto(const char* texto, int tam) {
     if (!temF || !texto) return 0; float s = stbtt_ScaleForPixelHeight(&font, (float)tam); int totalW = 0;
     extern int hnProximoCaractere(const char* texto, int* i);
@@ -43,8 +44,8 @@ void desenharTextoClip(uint32_t* pixels, const char* texto, int tam, int x, int 
             unsigned char* b = (unsigned char*)malloc(w * h); stbtt_MakeCodepointBitmap(&font, b, w, h, w, s, s, caractere);
             for (int cy = 0; cy < h; ++cy) for (int cx = 0; cx < w; ++cx) {
                 int pX = curX + x0 + cx; int pY = y + asc + y0 + cy;
-                if (pX >= clipX && pX < (clipX + clipW) && pY >= 0 && pY < 1080 && pX >= 0 && pX < 1920) {
-                    uint8_t alpha = b[cy * w + cx]; uint8_t finalAlpha = (alpha * baseAlpha) / 255; if (finalAlpha > 30) pixels[pY * 1920 + pX] = (finalAlpha << 24) | (cor & 0x00FFFFFF);
+                if (pX >= clipX && pX < (clipX + clipW) && pY >= 0 && pY < hnQuadroH && pX >= 0 && pX < hnQuadroW) {
+                    uint8_t alpha = b[cy * w + cx]; uint8_t finalAlpha = (alpha * baseAlpha) / 255; if (finalAlpha > 30) pixels[pY * hnQuadroW + pX] = (finalAlpha << 24) | (cor & 0x00FFFFFF);
                 }
             } free(b);
         } curX += (int)(adv * s);

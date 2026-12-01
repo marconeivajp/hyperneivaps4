@@ -67,24 +67,56 @@ static ColorPreset colors[] = {
     {"MAGENTA (QUADRADO)", 255, 0, 255, ORBIS_PAD_BUTTON_SQUARE}
 };
 
+// EXTRA em grupos: a primeira tela mostra os grupos e X abre a lista do grupo (a Bolinha volta aos grupos).
+// Cada recurso mantém o número antigo (EXTRA_ITEM_*), usado em acaoCross_Extra.
+enum { EXTRA_ITEM_TESTE_CONTROLE, EXTRA_ITEM_PIANO, EXTRA_ITEM_TELEGRAM, EXTRA_ITEM_VENTOINHA, EXTRA_ITEM_IA, EXTRA_ITEM_CHAVES,
+       EXTRA_ITEM_TEMPO, EXTRA_ITEM_EDITOR_IMAGEM, EXTRA_ITEM_MEET, EXTRA_ITEM_FERRAMENTAS, EXTRA_ITEM_IPTV, EXTRA_ITEM_EDITOR_VIDEO,
+       EXTRA_ITEM_CONTROLES, EXTRA_ITEM_APPS, EXTRA_ITEM_GRAVADOR, EXTRA_ITEM_N };
+static const char* EXTRA_ITEM_NOME[EXTRA_ITEM_N] = {
+    "Teste de Controle (Analise de Drift e Botoes)", "Piano Virtual", "Telegram", "Ventoinha e temperatura",
+    "Inteligencia Artificial (Gemini)", "Chaves de API", "Previsao do tempo", "Editor de imagem", "Meet (chamada de video)",
+    "Ferramentas (calculadora, relogio, QR e mais)", "IPTV (listas M3U e Xtream Codes)", "Editor de video",
+    "Controles (TV, PC, celular e outros aparelhos)", "Apps instalados", "Gravador de audio" };
+#define EXTRA_GRUPOS_N 5
+static const char* EXTRA_GRUPO_NOME[EXTRA_GRUPOS_N] = {
+    "Comunicacao", "Criacao", "Entretenimento", "Utilidades", "Aparelhos e sistema" };
+static const int EXTRA_GRUPO_ITENS[EXTRA_GRUPOS_N][6] = {
+    { EXTRA_ITEM_TELEGRAM, EXTRA_ITEM_MEET, EXTRA_ITEM_IA, -1 },
+    { EXTRA_ITEM_EDITOR_VIDEO, EXTRA_ITEM_EDITOR_IMAGEM, EXTRA_ITEM_GRAVADOR, -1 },
+    { EXTRA_ITEM_IPTV, EXTRA_ITEM_PIANO, -1 },
+    { EXTRA_ITEM_FERRAMENTAS, EXTRA_ITEM_TEMPO, -1 },
+    { EXTRA_ITEM_CONTROLES, EXTRA_ITEM_APPS, EXTRA_ITEM_TESTE_CONTROLE, EXTRA_ITEM_VENTOINHA, EXTRA_ITEM_CHAVES, -1 } };
+static int extraGrupo = -1;   // -1 = lista de grupos
+
 void preencherMenuExtra() {
     memset(nomes, 0, sizeof(nomes));
-    strcpy(nomes[0], "Teste de Controle (Analise de Drift e Botoes)");
-    strcpy(nomes[1], "Piano Virtual (Instrumento)");
-    strcpy(nomes[2], "Telegram");
-    strcpy(nomes[3], "Ventoinha e temperatura");
-    strcpy(nomes[4], "Inteligencia Artificial (Gemini)");
-    strcpy(nomes[5], "Chaves de API");
-    strcpy(nomes[6], "Previsao do tempo");
-    strcpy(nomes[7], "Editor de imagem");
-    strcpy(nomes[8], "Meet (chamada de video)");
-    strcpy(nomes[9], "Ferramentas (calculadora, relogio, gravador e mais)");
-    strcpy(nomes[10], "IPTV (listas M3U e Xtream Codes)");
-    strcpy(nomes[11], "Editor de video");
-    totalItens = 12;
+    totalItens = 0;
+    if (extraGrupo < 0) { for (int g = 0; g < EXTRA_GRUPOS_N; g++) strcpy(nomes[totalItens++], EXTRA_GRUPO_NOME[g]); }
+    else for (int i = 0; EXTRA_GRUPO_ITENS[extraGrupo][i] >= 0; i++) strcpy(nomes[totalItens++], EXTRA_ITEM_NOME[EXTRA_GRUPO_ITENS[extraGrupo][i]]);
     menuAtual = MENU_EXTRA;
     sel = 0;
 }
+// Entrada pelo menu principal: sempre começa nos grupos.
+void extraAbrirInicio() { extraGrupo = -1; preencherMenuExtra(); }
+// Título da tela do EXTRA (grupo aberto ou "Extra"), para o celular em pé.
+const char* extraTituloAtual() {
+    static const char* t[EXTRA_GRUPOS_N] = { "Comunicação", "Criação", "Entretenimento", "Utilidades", "Aparelhos e sistema" };
+    return extraGrupo < 0 ? "Extra" : t[extraGrupo];
+}
+// Bolinha dentro de um grupo: volta à lista de grupos com o grupo selecionado.
+bool extraVoltarGrupo() {
+    if (extraGrupo < 0) return false;
+    int g = extraGrupo; extraGrupo = -1;
+    preencherMenuExtra(); sel = g;
+    return true;
+}
+// Posição de um recurso dentro do grupo aberto (para voltar de uma tela com o item certo selecionado).
+int extraPosicaoDoItem(int item) {
+    if (extraGrupo < 0) return 0;
+    for (int i = 0; EXTRA_GRUPO_ITENS[extraGrupo][i] >= 0; i++) if (EXTRA_GRUPO_ITENS[extraGrupo][i] == item) return i;
+    return 0;
+}
+int extraPosicaoFerramentas() { return extraPosicaoDoItem(EXTRA_ITEM_FERRAMENTAS); }
 
 void finalizarControleTeste() {
     if (padAudioPort >= 0) {
@@ -536,6 +568,10 @@ static int tgLerIds(const char* r, const char* chave, long long* lista, int maxi
 static pthread_mutex_t tgTrava;
 static volatile bool tgSujo = true;
 static int tgCliente = 0;
+// Envio de arquivo para "Mensagens salvas" (gravador das Ferramentas): getMe > createPrivateChat > sendMessage.
+static char tgSalvasCaminho[840] = "";   // caminho já escapado para JSON; vazio = nada na fila
+static char tgSalvasNome[120] = "";
+extern char hnEnvioAviso[220];
 static TgTela tgTela = TG_INICIANDO;
 static char tgAviso[160] = "";
 static char tgApiHash[40] = "";
@@ -2088,7 +2124,10 @@ static void tgProcessarEstado(const char* r) {
     else if (strstr(r, "authorizationStateWaitPhoneNumber")) tgTela = TG_TELEFONE;
     else if (strstr(r, "authorizationStateWaitCode")) tgTela = TG_CODIGO;
     else if (strstr(r, "authorizationStateWaitPassword")) tgTela = TG_SENHA;
-    else if (strstr(r, "authorizationStateReady")) { extern void conquistaGanhar(const char* chave); conquistaGanhar("tg_login"); tgTela = TG_CONVERSAS; tgCarregarConversas(); }
+    else if (strstr(r, "authorizationStateReady")) {
+        extern void conquistaGanhar(const char* chave); conquistaGanhar("tg_login"); tgTela = TG_CONVERSAS; tgCarregarConversas();
+        if (tgSalvasCaminho[0]) tgEnviar("{\"@type\":\"getMe\",\"@extra\":\"salvas\"}");
+    }
     else if (strstr(r, "authorizationStateLoggingOut") || strstr(r, "authorizationStateClosing") || strstr(r, "authorizationStateClosed")) {
         tgTela = TG_INICIANDO;
         strcpy(tgAviso, "Sessão encerrada. Reabra o app.");
@@ -2415,6 +2454,26 @@ static void tgProcessar(const char* r) {
     if (strstr(r, "\"@extra\":\"data\"")) {
         if (tgTipo(r, "message") && tgNumero(r, NULL, "\"id\":", &id)) tgCarregarEm(id);
         tgSujo = true;
+        return;
+    }
+    if (strstr(r, "\"@extra\":\"salvas\"")) {
+        if (tgTipo(r, "user") && tgNumero(r, NULL, "\"id\":", &id))
+            tgEnviar("{\"@type\":\"createPrivateChat\",\"user_id\":%lld,\"force\":true,\"@extra\":\"salvas_chat\"}", id);
+        else { snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Telegram: nao achei sua conta para as Mensagens salvas."); tgSalvasCaminho[0] = '\0'; }
+        return;
+    }
+    if (strstr(r, "\"@extra\":\"salvas_chat\"")) {
+        if (tgTipo(r, "chat") && tgNumero(r, NULL, "\"id\":", &id) && tgSalvasCaminho[0]) {
+            tgEnviar("{\"@type\":\"sendMessage\",\"chat_id\":%lld,\"input_message_content\":{\"@type\":\"inputMessageDocument\",\"document\":{\"@type\":\"inputFileLocal\",\"path\":\"%s\"}},\"@extra\":\"salvas_msg\"}", id, tgSalvasCaminho);
+            snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Telegram: enviando %.60s para as Mensagens salvas...", tgSalvasNome);
+        }
+        else snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Telegram: nao abri as Mensagens salvas.");
+        tgSalvasCaminho[0] = '\0';
+        return;
+    }
+    if (strstr(r, "\"@extra\":\"salvas_msg\"")) {
+        if (tgTipo(r, "error")) snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Telegram recusou o envio de %.60s.", tgSalvasNome);
+        else snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Telegram: %.60s vai para as Mensagens salvas (termina em segundo plano).", tgSalvasNome);
         return;
     }
     if (strstr(r, "\"@extra\":\"reagir\"")) {
@@ -2961,6 +3020,12 @@ static void tgIniciarCopia() {
 void telegramFecharFluxo();
 
 static void tgAbrirNoNavegador(const char* url) {
+#ifdef HN_ANDROID
+    // Android: abre no navegador ao lado, dentro do app (copiar códigos e colar sem sair do Telegram).
+    extern void hnNavegadorAbrirLado(const char* url);
+    hnNavegadorAbrirLado(url);
+    return;
+#endif
     extern void sceSystemServiceLaunchWebBrowser();
     int resultado = ((int (*)(const char*, void*))sceSystemServiceLaunchWebBrowser)(url, NULL);
     if (resultado < 0) {
@@ -4375,10 +4440,11 @@ static bool tgLerChaves() {
     return true;
 }
 
-static void iniciarTelegram() {
+// Liga o cliente do TDLib (uma vez). Falso se faltar a chave ou a thread não subir.
+static bool tgIniciarCliente() {
     static bool iniciado = false;
     if (!iniciado) {
-        if (!tgLerChaves()) { strcpy(msgStatus, "TELEGRAM: FALTA O ARQUIVO api.txt"); msgTimer = 300; return; }
+        if (!tgLerChaves()) return false;
         sceKernelMkdir(TELEGRAM_PASTA "/conta", 0777);
         sceKernelMkdir(TELEGRAM_PASTA "/files", 0777);
         int fuso = 0, verao = 0;
@@ -4409,17 +4475,71 @@ static void iniciarTelegram() {
         pthread_mutex_init(&tgTrava, NULL);
         tgTravaPronta = true;
         pthread_t t, imagens;
-        if (pthread_create(&t, NULL, threadTelegram, NULL) != 0 || pthread_create(&imagens, NULL, threadImagens, NULL) != 0) { strcpy(msgStatus, "TELEGRAM: FALHA AO INICIAR"); msgTimer = 300; return; }
+        if (pthread_create(&t, NULL, threadTelegram, NULL) != 0 || pthread_create(&imagens, NULL, threadImagens, NULL) != 0) { strcpy(msgStatus, "TELEGRAM: FALHA AO INICIAR"); msgTimer = 300; return false; }
         pthread_detach(t);
         pthread_detach(imagens);
         iniciado = true;
     }
+    return true;
+}
+
+static void iniciarTelegram() {
+    if (!tgLerChaves()) { extern void chavesAbrirServico(const char*, const char*); chavesAbrirServico("telegram", "Telegram: preencha api_id e api_hash (my.telegram.org > API development tools)."); return; }
+    if (!tgIniciarCliente()) return;
     tgSujo = true;
     menuAtual = MENU_TELEGRAM;
 }
+// Chaves > Telegram > "Concluir e entrar no Telegram".
+void telegramAbrir() { iniciarTelegram(); }
 
+// Navegador ao lado > "Colar o código do Telegram": o número de 5 ou 6 dígitos mais novo da conversa aberta
+// (código de login do my.telegram.org, de outros sites ou do próprio Telegram).
+bool tgUltimoCodigo(char* saida, int tam) {
+    bool achou = false;
+    if (!tgTravaPronta) return false;
+    pthread_mutex_lock(&tgTrava);
+    for (int i = tgTotalMensagens - 1; i >= 0 && !achou; i--) {
+        const char* t = tgMensagens[i].texto;
+        for (int k = 0; t[k] && !achou; k++) {
+            if (t[k] < '0' || t[k] > '9' || (k > 0 && t[k - 1] >= '0' && t[k - 1] <= '9')) continue;
+            int n = 0; while (t[k + n] >= '0' && t[k + n] <= '9') n++;
+            if (n == 5 || n == 6) { snprintf(saida, tam, "%.*s", n, t + k); achou = true; }
+        }
+    }
+    pthread_mutex_unlock(&tgTrava);
+    return achou;
+}
+
+// Gravador (Ferramentas) > Enviar para > Telegram: manda o arquivo para as Mensagens salvas da conta.
+// Liga o cliente se preciso; sem login, o arquivo espera na fila até a conta entrar.
+bool tgEnviarParaSalvas(const char* caminho) {
+    if (!tgLerChaves()) { snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Telegram sem chave: abra Extra > Telegram e preencha api_id e api_hash."); return false; }
+    if (!tgIniciarCliente()) { snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Telegram nao iniciou."); return false; }
+    tgJsonEscapar(caminho, tgSalvasCaminho, sizeof(tgSalvasCaminho));
+    const char* barra = strrchr(caminho, '/');
+    snprintf(tgSalvasNome, sizeof(tgSalvasNome), "%s", barra ? barra + 1 : caminho);
+    if (tgTela == TG_CONVERSAS || tgTela == TG_MENSAGENS) {
+        tgEnviar("{\"@type\":\"getMe\",\"@extra\":\"salvas\"}");
+        snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Telegram: preparando o envio de %.60s...", tgSalvasNome);
+    }
+    else if (tgTela == TG_INICIANDO) snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Telegram conectando: %.60s vai assim que entrar.", tgSalvasNome);
+    else snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Entre na conta em Extra > Telegram: %.60s vai depois do login.", tgSalvasNome);
+    return true;
+}
+
+static void extraAbrirItem(int item);
 void acaoCross_Extra() {
-    if (sel == 0) {
+    if (extraGrupo < 0) {
+        if (sel < 0 || sel >= EXTRA_GRUPOS_N) return;
+        extraGrupo = sel; preencherMenuExtra(); off = 0;
+        return;
+    }
+    int item = -1;
+    for (int i = 0; EXTRA_GRUPO_ITENS[extraGrupo][i] >= 0; i++) if (i == sel) item = EXTRA_GRUPO_ITENS[extraGrupo][i];
+    if (item >= 0) extraAbrirItem(item);
+}
+static void extraAbrirItem(int item) {
+    if (item == 0) {
         definirAudioModoEspecial(true);
         // Limpa os gráficos antes de entrar no Teste de Controle
         memset(trilhaL, 0, sizeof(trilhaL));
@@ -4432,21 +4552,24 @@ void acaoCross_Extra() {
         prevT2x = -1; prevT2y = -1;
         menuAtual = MENU_CONTROLE_TESTE;
     }
-    else if (sel == 1) {
+    else if (item == 1) {
         definirAudioModoEspecial(true);
         // Abre a interface do Piano Virtual
         menuAtual = MENU_INSTRUMENTOS;
     }
-    else if (sel == 2) iniciarTelegram();
-    else if (sel == 3) menuAtual = MENU_VENTOINHA;
-    else if (sel == 4) { extern void iaAbrir(); iaAbrir(); }
-    else if (sel == 5) { extern void chavesAbrir(); chavesAbrir(); }
-    else if (sel == 6) { extern void tempoAbrir(); tempoAbrir(); }
-    else if (sel == 7) { extern bool editorImagemAbrir(const char* caminho); editorImagemAbrir(NULL); }
-    else if (sel == 8) { extern void meetAbrirTela(); meetAbrirTela(); }
-    else if (sel == 9) ferramentasAbrir();
-    else if (sel == 10) { extern void iptvAbrirTela(); iptvAbrirTela(); }
-    else if (sel == 11) { extern bool editorVideoAbrir(); editorVideoAbrir(); }
+    else if (item == 2) iniciarTelegram();
+    else if (item == 3) menuAtual = MENU_VENTOINHA;
+    else if (item == 4) { extern void iaAbrir(); iaAbrir(); }
+    else if (item == 5) { extern void chavesAbrir(); chavesAbrir(); }
+    else if (item == 6) { extern void tempoAbrir(); tempoAbrir(); }
+    else if (item == 7) { extern bool editorImagemAbrir(const char* caminho); editorImagemAbrir(NULL); }
+    else if (item == 8) { extern void meetAbrirTela(); meetAbrirTela(); }
+    else if (item == 9) ferramentasAbrir();
+    else if (item == 10) { extern void iptvAbrirTela(); iptvAbrirTela(); }
+    else if (item == 11) { extern bool editorVideoAbrir(); editorVideoAbrir(); }
+    else if (item == 12) { extern void controlesAbrir(); controlesAbrir(); }
+    else if (item == 13) { extern void appsAbrir(); appsAbrir(); }
+    else if (item == EXTRA_ITEM_GRAVADOR) { extern void ferramentasAbrirGravador(); ferramentasAbrirGravador(); }
 }
 
 // =======================================================
@@ -5016,8 +5139,17 @@ void hnMigrarPastaTelegram() {
 
 #include "ferramentas_ps4.h"
 
-void ferramentasAbrir() { ftAbrir(); }
+// EXTRA > Criação > Gravador: abre as Ferramentas já no gravador; ao sair dele, sai das Ferramentas.
+static bool ftSoGravador = false;
+void ferramentasAbrir() { ftSoGravador = false; ftAbrir(); }
+void ferramentasAbrirGravador() { ftAbrir(); ftSel = 3; ftAbrirFerramenta(); ftSoGravador = true; }
 void ferramentasAoVoltar() { ftAoVoltar(); }
-bool ferramentasControles(uint32_t botoes, uint32_t antigos, int32_t uId) { return ftControles(botoes, antigos, uId); }
+bool ferramentasControles(uint32_t botoes, uint32_t antigos, int32_t uId) {
+    bool sai = ftControles(botoes, antigos, uId);
+    if (ftSoGravador && (sai || ftTela != FT_TELA_GRAVADOR)) { ftSoGravador = false; ftAoVoltar(); return true; }
+    return sai;
+}
 void ferramentasRenderizar(uint32_t* pixels) { ftRender(pixels); }
+// Lembretes da agenda em qualquer tela (chamado pelo laço principal, main.cpp).
+void agendaVerificarLembretes() { agVerificarLembretes(); }
 

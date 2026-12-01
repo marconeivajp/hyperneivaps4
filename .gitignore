@@ -369,3 +369,11 @@ FodyWeavers.xsd
 eboot.bin
 pkg_2_*.gp4
 *.pkg
+windows/saida/
+android/apk/lib/
+android/hyperneiva.keystore
+*.keystore
+*.jks
+
+# Credenciais locais
+assets/dropbox_token.txt

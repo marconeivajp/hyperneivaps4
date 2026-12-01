@@ -187,7 +187,12 @@ int ftp_comando_codigo(int srvIdx, const char* cmd) {
     send_ftp_cmd(ctrl_sock, "QUIT", resp); close(ctrl_sock); return codigo;
 }
 
+struct HnSsh;
+static bool ftpEhSftp(int idx);
+template <typename F> static bool sftpOp(int idx, F op);
+bool hnSftpRenomear(struct HnSsh* c, const char* de, const char* para);
 void ftp_renomear(int srvIdx, const char* oldPath, const char* newPath) {
+    if (ftpEhSftp(srvIdx)) { sftpOp(srvIdx, [&](HnSsh* c) { return hnSftpRenomear(c, oldPath, newPath); }); return; }
     int ctrl_sock = ftp_connect_control(srvIdx); if (ctrl_sock < 0) return;
     char resp[2048]; char cmdUser[128], cmdPass[128];
     sprintf(cmdUser, "USER %s", listaServidoresFTP[srvIdx].user); send_ftp_cmd(ctrl_sock, cmdUser, resp);
@@ -463,18 +468,232 @@ void* threadProcessarFilaFTP(void* arg) {
     return NULL;
 }
 
+
+// ==============================================================
+// SFTP E SSH (ssh_ps4.h, no network.cpp): servidor do tipo SFTP ou SSH usa estas funções no lugar
+// dos comandos FTP. A tela usa uma conexão guardada; as filas e cópias abrem a delas.
+// ==============================================================
+struct HnSsh;
+HnSsh* hnSftpAbrir(int srvIdx, char* erro, int tamErro);
+void hnSftpFechar(HnSsh* c);
+bool hnSftpCaminhoReal(HnSsh* c, const char* caminho, char* saida, int tam);
+int hnSftpListar(HnSsh* c, const char* caminho, void (*cb)(void* u, const char* nome, bool pasta, uint64_t tam), void* u);
+int64_t hnSftpTamanho(HnSsh* c, const char* caminho);
+bool hnSftpBaixar(HnSsh* c, const char* remoto, const char* local, void (*progresso)(uint64_t feito, uint64_t total));
+bool hnSftpEnviar(HnSsh* c, const char* local, const char* remoto, void (*progresso)(uint64_t feito, uint64_t total));
+bool hnSftpCriarPasta(HnSsh* c, const char* caminho);
+bool hnSftpRenomear(HnSsh* c, const char* de, const char* para);
+bool hnSftpApagar(HnSsh* c, const char* caminho, bool pasta, bool recursivo);
+void sshTerminalAbrir(int srvIdx);
+
+static bool ftpEhSftp(int idx) { return idx >= 0 && idx < totalServidoresFTP && listaServidoresFTP[idx].tipo != FTP_TIPO_FTP; }
+
+static pthread_mutex_t sftpTrava = PTHREAD_MUTEX_INITIALIZER;
+static HnSsh* sftpCache = NULL;
+static int sftpCacheIdx = -1;
+static void sftpDescartar() { if (sftpCache) hnSftpFechar(sftpCache); sftpCache = NULL; sftpCacheIdx = -1; }
+// Roda op na conexão guardada (abre se precisar). Se falhar, reconecta uma vez: o servidor pode ter
+// fechado a sessão parada.
+template <typename F> static bool sftpOp(int idx, F op) {
+    pthread_mutex_lock(&sftpTrava);
+    bool ok = false;
+    for (int tentativa = 0; tentativa < 2 && !ok; tentativa++) {
+        if (!sftpCache || sftpCacheIdx != idx) {
+            sftpDescartar();
+            char erro[240] = "";
+            sftpCache = hnSftpAbrir(idx, erro, sizeof(erro));
+            if (!sftpCache) { snprintf(msgStatus, sizeof(msgStatus), "%.120s", erro); msgTimer = 400; break; }
+            sftpCacheIdx = idx;
+        }
+        ok = op(sftpCache);
+        if (!ok && tentativa == 0) sftpDescartar();
+    }
+    pthread_mutex_unlock(&sftpTrava);
+    return ok;
+}
+
+struct SftpListaCtx { char (*n)[256]; char (*l)[1024]; bool* m; int total; const char* base; };
+static void sftpListaCb(void* u, const char* nome, bool pasta, uint64_t) {
+    SftpListaCtx* c = (SftpListaCtx*)u;
+    if (c->total >= 2900) return;
+    const char* sep = strcmp(c->base, "/") == 0 ? "" : "/";
+    if (pasta) { snprintf(c->n[c->total], 256, "[%s]", nome); snprintf(c->l[c->total], 1024, "%s%s%s/", c->base, sep, nome); }
+    else { snprintf(c->n[c->total], 256, "%s", nome); snprintf(c->l[c->total], 1024, "%s%s%s", c->base, sep, nome); }
+    c->total++;
+}
+// Pastas primeiro, depois por nome (o servidor SFTP devolve fora de ordem).
+static void sftpOrdenar(char (*n)[256], char (*l)[1024], int total) {
+    static char tn[256], tl[1024];
+    for (int i = 1; i < total; i++) {
+        memcpy(tn, n[i], 256); memcpy(tl, l[i], 1024);
+        bool dirI = tn[0] == '[';
+        int j = i - 1;
+        while (j >= 0) {
+            bool dirJ = n[j][0] == '[';
+            bool maior = (dirJ != dirI) ? !dirJ : strcasecmp(n[j], tn) > 0;
+            if (!maior) break;
+            memcpy(n[j + 1], n[j], 256); memcpy(l[j + 1], l[j], 1024); j--;
+        }
+        memcpy(n[j + 1], tn, 256); memcpy(l[j + 1], tl, 1024);
+    }
+}
+// Lista no painel (esquerdo ou direito). "/" na primeira abertura vira a pasta do usuário.
+static bool sftpListarPainel(int idx, const char* path, bool esq) {
+    char* atual = esq ? currentFtpPathEsq : currentFtpPathDir;
+    char alvo[1024]; snprintf(alvo, sizeof(alvo), "%s", path && path[0] ? path : "/");
+    int tam = (int)strlen(alvo); if (tam > 1 && alvo[tam - 1] == '/') alvo[tam - 1] = 0;
+    char (*n)[256] = esq ? nomesEsq : nomes; char (*l)[1024] = esq ? linksAtuaisEsq : linksAtuais; bool* m = esq ? marcadosEsq : marcados;
+    int total = -1;
+    bool ok = sftpOp(idx, [&](HnSsh* c) {
+        memset(n, 0, sizeof(char[256]) * 3000); memset(l, 0, sizeof(char[1024]) * 3000); memset(m, 0, sizeof(bool) * 3000);
+        SftpListaCtx ctx = { n, l, m, 0, alvo };
+        total = hnSftpListar(c, alvo, sftpListaCb, &ctx);
+        if (total < 0) return false;
+        total = ctx.total;
+        return true;
+    });
+    if (!ok) { snprintf(msgStatus, sizeof(msgStatus), "SFTP: NAO CONSEGUI ABRIR %.80s", alvo); msgTimer = 300; return false; }
+    strcpy(atual, alvo);
+    sftpOrdenar(n, l, total);
+    if (total == 0) { strcpy(n[0], "Pasta Vazia"); total = 1; }
+    if (esq) { totalItensEsq = total; menuAtualEsq = MENU_BAIXAR_FTP_LISTA; selEsq = 0; offEsq = 0; }
+    else { totalItens = total; menuAtual = MENU_BAIXAR_FTP_LISTA; sel = 0; off = 0; }
+    return true;
+}
+
+static const char* sftpMsg = "TRANSFERINDO...";
+static void sftpProgresso(uint64_t feito, uint64_t total) {
+    static int ultimo = -1;
+    if (!total) return;
+    int pct = (int)(feito * 100 / total);
+    if (pct == ultimo) return;
+    ultimo = pct;
+    progressoAtualDownload = (float)feito / (float)total;
+    snprintf(msgDownloadBg, sizeof(msgDownloadBg), "%s %d%%", sftpMsg, pct);
+}
+
+struct SftpFilhosCtx { const char* origem; const char* destino; bool mover; };
+static void sftpFilhosCb(void* u, const char* nome, bool pasta, uint64_t) {
+    SftpFilhosCtx* c = (SftpFilhosCtx*)u;
+    char src[1024], dst[1024];
+    snprintf(src, sizeof(src), "%s/%s", c->origem, nome); snprintf(dst, sizeof(dst), "%s/%s", c->destino, nome);
+    adicionarFilaFTP(src, dst, false, pasta, c->mover);
+    totalFilaSessao = ftpFilaCount;
+}
+
+void* threadProcessarFilaSFTP(void*) {
+    downloadEmSegundoPlano = true; totalFilaSessao = ftpFilaCount;
+    progressoAtualDownload = 0.0f; baixadosFilaSessao = 0;
+    sprintf(msgDownloadBg, "CONECTANDO (SFTP)...");
+    char erro[240] = "";
+    HnSsh* c = hnSftpAbrir(servidorAtualFTPIndex, erro, sizeof(erro));
+    if (!c) {
+        snprintf(msgStatus, sizeof(msgStatus), "%.120s", erro); msgTimer = 400;
+        ftpFilaRodando = false; ftpFilaCount = 0; ftpFilaCurrent = 0; totalFilaSessao = 0; baixadosFilaSessao = 0; downloadEmSegundoPlano = false;
+        return NULL;
+    }
+    while (ftpFilaCurrent < ftpFilaCount) {
+        baixadosFilaSessao = ftpFilaCurrent;
+        progressoAtualDownload = (float)ftpFilaCurrent / (float)ftpFilaCount;
+        FtpTransfer* t = &ftpFila[ftpFilaCurrent];
+        if (t->isDir) {
+            if (t->isUpload) {
+                hnSftpCriarPasta(c, t->destPath);   // se já existe, segue
+                DIR* d = opendir(t->sourcePath);
+                if (d) {
+                    t->concluido = true;
+                    struct dirent* dir;
+                    while ((dir = readdir(d)) != NULL) {
+                        if (strcmp(dir->d_name, ".") == 0 || strcmp(dir->d_name, "..") == 0) continue;
+                        char newSrc[1024], newDst[1024];
+                        snprintf(newSrc, sizeof(newSrc), "%s/%s", t->sourcePath, dir->d_name); snprintf(newDst, sizeof(newDst), "%s/%s", t->destPath, dir->d_name);
+                        struct stat st; bool isD = false;
+                        if (dir->d_type == DT_DIR || (dir->d_type == DT_UNKNOWN && stat(newSrc, &st) == 0 && S_ISDIR(st.st_mode))) isD = true;
+                        adicionarFilaFTP(newSrc, newDst, true, isD, t->mover);
+                        totalFilaSessao = ftpFilaCount;
+                    }
+                    closedir(d);
+                }
+            }
+            else {
+                sceKernelMkdir(t->destPath, 0777);
+                SftpFilhosCtx ctx = { t->sourcePath, t->destPath, t->mover };
+                t->concluido = hnSftpListar(c, t->sourcePath, sftpFilhosCb, &ctx) >= 0;
+            }
+        }
+        else if (t->isUpload) {
+            sftpMsg = "ENVIANDO (SFTP)";
+            t->concluido = hnSftpEnviar(c, t->sourcePath, t->destPath, sftpProgresso);
+        }
+        else {
+            sftpMsg = "BAIXANDO (SFTP)";
+            t->concluido = hnSftpBaixar(c, t->sourcePath, t->destPath, sftpProgresso);
+            char* ext = strrchr(t->destPath, '.');
+            if (t->concluido && ext && strcasecmp(ext, ".pkg") == 0) {
+                char justName[256]; char* bName = strrchr(t->destPath, '/'); snprintf(justName, sizeof(justName), "%s", bName ? bName + 1 : t->destPath);
+                sceKernelMkdir("/data/pkg", 0777); char destino[512]; snprintf(destino, sizeof(destino), "/data/pkg/%s", justName); rename(t->destPath, destino);
+                downloadEmSegundoPlano = false;
+                instalarPkgLocal(destino);
+                downloadEmSegundoPlano = true;
+            }
+        }
+        ftpFilaCurrent++;
+    }
+    // Recortar: mesma regra do FTP (só o que chegou inteiro; pasta só se ficou vazia).
+    int falhas = ftpFilaRecusados; bool moveu = false;
+    for (int i = ftpFilaCount - 1; i >= 0; i--) {
+        FtpTransfer* t = &ftpFila[i];
+        if (!t->concluido) { falhas++; continue; }
+        if (!t->mover) continue;
+        moveu = true;
+        if (t->isUpload) { if (t->isDir) sceKernelRmdir(t->sourcePath); else unlink(t->sourcePath); }
+        else hnSftpApagar(c, t->sourcePath, t->isDir, false);
+    }
+    ftpFilaRecusados = 0;
+    hnSftpFechar(c);
+    ftpFilaRodando = false; ftpFilaCount = 0; ftpFilaCurrent = 0;
+    downloadEmSegundoPlano = false;
+    if (falhas > 0) snprintf(msgStatus, sizeof(msgStatus), "%d ITEM(NS) FALHARAM! ORIGEM MANTIDA", falhas);
+    else sprintf(msgStatus, moveu ? "ARQUIVOS MOVIDOS!" : "TRANSFERENCIA CONCLUIDA!");
+    msgTimer = 240;
+    return NULL;
+}
+
+// Cópia dentro do servidor (copiar/colar no próprio SFTP): baixa para um temporário e envia de volta.
+struct SftpCopiaCtx { HnSsh* c; const char* origem; const char* destino; const char* tmp; int* seq; bool ok; };
+static bool sftpCopiarRemoto(HnSsh* c, const char* origem, const char* destino, bool pasta, const char* tmp, int* seq);
+static void sftpCopiaCb(void* u, const char* nome, bool pasta, uint64_t) {
+    SftpCopiaCtx* x = (SftpCopiaCtx*)u;
+    char src[1024], dst[1024];
+    snprintf(src, sizeof(src), "%s/%s", x->origem, nome); snprintf(dst, sizeof(dst), "%s/%s", x->destino, nome);
+    if (!sftpCopiarRemoto(x->c, src, dst, pasta, x->tmp, x->seq)) x->ok = false;
+}
+static bool sftpCopiarRemoto(HnSsh* c, const char* origem, const char* destino, bool pasta, const char* tmp, int* seq) {
+    if (pasta) {
+        hnSftpCriarPasta(c, destino);
+        SftpCopiaCtx x = { c, origem, destino, tmp, seq, true };
+        return hnSftpListar(c, origem, sftpCopiaCb, &x) >= 0 && x.ok;
+    }
+    char temp[1024]; snprintf(temp, sizeof(temp), "%s/copia_%d.tmp", tmp, (*seq)++);
+    bool ok = hnSftpBaixar(c, origem, temp, NULL) && hnSftpEnviar(c, temp, destino, NULL);
+    unlink(temp);
+    return ok;
+}
+
 void iniciarProcessamentoFilaFTP() {
     if (ftpFilaRodando || ftpFilaCount == 0) return;
     ftpFilaRodando = true;
     pthread_t tId;
-    if (pthread_create(&tId, NULL, threadProcessarFilaFTP, NULL) != 0) {
+    if (pthread_create(&tId, NULL, ftpEhSftp(servidorAtualFTPIndex) ? threadProcessarFilaSFTP : threadProcessarFilaFTP, NULL) != 0) {
         ftpFilaRodando = false; ftpFilaCount = 0; ftpFilaCurrent = 0; totalFilaSessao = 0; baixadosFilaSessao = 0; downloadEmSegundoPlano = false;
         return;
     }
     pthread_detach(tId);
 }
 
-void salvarServidoresFTP() { FILE* f = fopen("/data/HyperNeiva/configuracao/ftp_servers_v2.txt", "w"); if (f) { for (int i = 0; i < totalServidoresFTP; i++) { fprintf(f, "%s|%s|%d|%s|%s\n", listaServidoresFTP[i].name, listaServidoresFTP[i].ip, listaServidoresFTP[i].port, listaServidoresFTP[i].user, listaServidoresFTP[i].pass); } fclose(f); } }
+void salvarServidoresFTP() {
+    pthread_mutex_lock(&sftpTrava); sftpDescartar(); pthread_mutex_unlock(&sftpTrava);   // dados do servidor podem ter mudado
+    FILE* f = fopen("/data/HyperNeiva/configuracao/ftp_servers_v2.txt", "w"); if (f) { for (int i = 0; i < totalServidoresFTP; i++) { fprintf(f, "%s|%s|%d|%s|%s|%d|%s\n", listaServidoresFTP[i].name, listaServidoresFTP[i].ip, listaServidoresFTP[i].port, listaServidoresFTP[i].user, listaServidoresFTP[i].pass, listaServidoresFTP[i].tipo, listaServidoresFTP[i].chave); } fclose(f); } }
 void carregarServidoresFTP() {
     sceKernelMkdir("/data/HyperNeiva", 0777); sceKernelMkdir("/data/HyperNeiva/configuracao", 0777); totalServidoresFTP = 0;
     FILE* f = fopen("/data/HyperNeiva/configuracao/ftp_servers_v2.txt", "r");
@@ -483,19 +702,25 @@ void carregarServidoresFTP() {
         while (fgets(linha, sizeof(linha), f) && totalServidoresFTP < 100) {
             linha[strcspn(linha, "\r\n")] = 0; if (strlen(linha) < 5) continue;
             char* p1 = strchr(linha, '|'); if (!p1) continue; *p1 = '\0'; char* p2 = strchr(p1 + 1, '|'); if (!p2) continue; *p2 = '\0'; char* p3 = strchr(p2 + 1, '|'); if (!p3) continue; *p3 = '\0'; char* p4 = strchr(p3 + 1, '|'); if (p4) *p4 = '\0';
+            char* p5 = p4 ? strchr(p4 + 1, '|') : NULL; if (p5) *p5 = '\0';
+            char* p6 = p5 ? strchr(p5 + 1, '|') : NULL; if (p6) *p6 = '\0';
+            memset(&listaServidoresFTP[totalServidoresFTP], 0, sizeof(FtpServer));
+            if (p5) { int t = atoi(p5 + 1); listaServidoresFTP[totalServidoresFTP].tipo = (t >= 0 && t <= 2) ? t : 0; }
+            if (p6) snprintf(listaServidoresFTP[totalServidoresFTP].chave, sizeof(listaServidoresFTP[0].chave), "%s", p6 + 1);
             strcpy(listaServidoresFTP[totalServidoresFTP].name, linha); strcpy(listaServidoresFTP[totalServidoresFTP].ip, p1 + 1);
             listaServidoresFTP[totalServidoresFTP].port = atoi(p2 + 1); strcpy(listaServidoresFTP[totalServidoresFTP].user, p3 + 1);
             if (p4) strcpy(listaServidoresFTP[totalServidoresFTP].pass, p4 + 1); else strcpy(listaServidoresFTP[totalServidoresFTP].pass, ""); totalServidoresFTP++;
         } fclose(f);
     }
-    if (totalServidoresFTP == 0) { strcpy(listaServidoresFTP[0].name, "PC do Marcao"); strcpy(listaServidoresFTP[0].ip, "192.168.0.5"); listaServidoresFTP[0].port = 21; strcpy(listaServidoresFTP[0].user, "anonymous"); strcpy(listaServidoresFTP[0].pass, ""); totalServidoresFTP = 1; salvarServidoresFTP(); }
+    if (totalServidoresFTP == 0) { memset(&listaServidoresFTP[0], 0, sizeof(FtpServer)); strcpy(listaServidoresFTP[0].name, "PC do Marcao"); strcpy(listaServidoresFTP[0].ip, "192.168.0.5"); listaServidoresFTP[0].port = 21; strcpy(listaServidoresFTP[0].user, "anonymous"); strcpy(listaServidoresFTP[0].pass, ""); totalServidoresFTP = 1; salvarServidoresFTP(); }
 }
 
 void preencherMenuFTPServidores(bool isUpload) {
     ftpSelecionandoUpload = isUpload; carregarServidoresFTP();
     memset(nomes, 0, sizeof(nomes)); memset(linksAtuais, 0, sizeof(linksAtuais));
     strcpy(nomes[0], "[+] Adicionar Novo Servidor"); totalItens = 1;
-    for (int i = 0; i < totalServidoresFTP; i++) { sprintf(nomes[totalItens], "%s (%s:%d)", listaServidoresFTP[i].name, listaServidoresFTP[i].ip, listaServidoresFTP[i].port); totalItens++; }
+    static const char* rotulo[3] = { "", " [SFTP]", " [SSH]" };
+    for (int i = 0; i < totalServidoresFTP; i++) { snprintf(nomes[totalItens], 256, "%s%s (%s:%d)", listaServidoresFTP[i].name, rotulo[listaServidoresFTP[i].tipo % 3], listaServidoresFTP[i].ip, listaServidoresFTP[i].port); totalItens++; }
     // O computador com o HyperNeivaPC.exe aberto (network.cpp): ver/controlar a tela e copiar arquivos.
     strcpy(nomes[totalItens++], "[PC] Tela do PC (ver e controlar)");
     strcpy(nomes[totalItens++], "[PC] Arquivos do PC (copiar para o PS4)");
@@ -507,8 +732,13 @@ void preencherMenuEditarServidor(int index) {
     sprintf(nomes[0], "Nome: %s", listaServidoresFTP[index].name); sprintf(nomes[1], "IP: %s", listaServidoresFTP[index].ip);
     sprintf(nomes[2], "Porta: %d", listaServidoresFTP[index].port); sprintf(nomes[3], "Usuario: %s", listaServidoresFTP[index].user);
     sprintf(nomes[4], "Senha: %s", strlen(listaServidoresFTP[index].pass) > 0 ? "****" : "(vazio)");
-    strcpy(nomes[5], "[ SALVAR SERVIDOR ]"); strcpy(nomes[6], "[ DELETAR SERVIDOR ]");
-    totalItens = 7; menuAtual = MENU_BAIXAR_FTP_EDITAR_SERVIDOR; sel = 0; off = 0;
+    static const char* tipos[3] = { "Tipo: FTP", "Tipo: SFTP (arquivos por SSH)", "Tipo: SSH (terminal e arquivos)" };
+    strcpy(nomes[5], tipos[listaServidoresFTP[index].tipo % 3]);
+    snprintf(nomes[6], 256, "Chave SSH: %s", listaServidoresFTP[index].chave[0] ? listaServidoresFTP[index].chave : "(nenhuma, usa a senha)");
+    strcpy(nomes[7], "[ SALVAR SERVIDOR ]"); strcpy(nomes[8], "[ DELETAR SERVIDOR ]");
+    totalItens = 9;
+    if (listaServidoresFTP[index].tipo != FTP_TIPO_FTP) { strcpy(nomes[9], "[ ABRIR TERMINAL SSH ]"); strcpy(nomes[10], "[ ABRIR ARQUIVOS (SFTP) ]"); totalItens = 11; }
+    menuAtual = MENU_BAIXAR_FTP_EDITAR_SERVIDOR; sel = 0; off = 0;
 }
 
 volatile bool esperandoInputFTP = false; wchar_t textoTecladoFTP[256] = L""; int campoSendoEditado = -1;
@@ -526,6 +756,7 @@ void* threadPollerIMEFTP(void* arg) {
                 else if (campoSendoEditado == 2) listaServidoresFTP[servidorAtualFTPIndex].port = atoi(txtFinal);
                 else if (campoSendoEditado == 3) strcpy(listaServidoresFTP[servidorAtualFTPIndex].user, txtFinal);
                 else if (campoSendoEditado == 4) strcpy(listaServidoresFTP[servidorAtualFTPIndex].pass, txtFinal);
+                else if (campoSendoEditado == 6) snprintf(listaServidoresFTP[servidorAtualFTPIndex].chave, sizeof(listaServidoresFTP[0].chave), "%s", txtFinal);
                 else if (campoSendoEditado == 10) {
                     bool isEsq = (painelDuplo && painelAtivo == 0); bool isLocal = isFtpPanelLocal(isEsq);
                     if (isLocal) {
@@ -543,7 +774,8 @@ void* threadPollerIMEFTP(void* arg) {
                     else {
                         char pPath[1024]; strcpy(pPath, isEsq ? currentFtpPathEsq : currentFtpPathDir);
                         char cmd[1024]; sprintf(cmd, "MKD %s%s%s", pPath, strcmp(pPath, "/") == 0 ? "" : "/", txtFinal);
-                        ftp_comando_simples(servidorAtualFTPIndex, cmd);
+                        if (ftpEhSftp(servidorAtualFTPIndex)) sftpOp(servidorAtualFTPIndex, [&](HnSsh* c) { return hnSftpCriarPasta(c, cmd + 4); });
+                        else ftp_comando_simples(servidorAtualFTPIndex, cmd);
                         if (isEsq) acessarFTPEsq(servidorAtualFTPIndex, currentFtpPathEsq); else acessarFTPDir(servidorAtualFTPIndex, currentFtpPathDir);
                         sprintf(msgStatus, "PASTA FTP CRIADA!"); msgTimer = 180;
                     }
@@ -570,7 +802,7 @@ void* threadPollerIMEFTP(void* arg) {
                         sprintf(msgStatus, "RENOMEADO COM SUCESSO!"); msgTimer = 180;
                     }
                 }
-                if (campoSendoEditado <= 4) preencherMenuEditarServidor(servidorAtualFTPIndex);
+                if (campoSendoEditado <= 6) preencherMenuEditarServidor(servidorAtualFTPIndex);
             } sceImeDialogTerm(); esperandoInputFTP = false; break;
         } sceKernelUsleep(100 * 1000);
     } return NULL;
@@ -583,20 +815,23 @@ void abrirTecladoEdicaoFTP(int32_t uId, int campo) {
     if (campo == 0) strcpy(atualText, listaServidoresFTP[servidorAtualFTPIndex].name); else if (campo == 1) strcpy(atualText, listaServidoresFTP[servidorAtualFTPIndex].ip);
     else if (campo == 2) sprintf(atualText, "%d", listaServidoresFTP[servidorAtualFTPIndex].port); else if (campo == 3) strcpy(atualText, listaServidoresFTP[servidorAtualFTPIndex].user);
     else if (campo == 4) strcpy(atualText, listaServidoresFTP[servidorAtualFTPIndex].pass);
+    else if (campo == 6) snprintf(atualText, sizeof(atualText), "%s", listaServidoresFTP[servidorAtualFTPIndex].chave[0] ? listaServidoresFTP[servidorAtualFTPIndex].chave : "/data/HyperNeiva/ssh/id_ed25519");
     if (campo == 11) { char* pt = strrchr(pathSendoRenomeado, '/'); if (pt) strcpy(atualText, pt + 1); else strcpy(atualText, pathSendoRenomeado); }
 
     uint16_t* wPtr = (uint16_t*)textoTecladoFTP; for (int i = 0; atualText[i]; i++) wPtr[i] = atualText[i];
     param.userId = uId; param.maxTextLength = 255; param.inputTextBuffer = textoTecladoFTP;
     if (campo == 0) param.title = L"Editar Nome do Servidor"; else if (campo == 1) param.title = L"Editar IP do Computador";
-    else if (campo == 2) param.title = L"Editar Porta (Normalmente 21)"; else if (campo == 3) param.title = L"Editar Usuario";
+    else if (campo == 2) param.title = listaServidoresFTP[servidorAtualFTPIndex].tipo != FTP_TIPO_FTP ? L"Editar Porta (SSH normalmente 22)" : L"Editar Porta (Normalmente 21)"; else if (campo == 3) param.title = L"Editar Usuario";
     else if (campo == 4) param.title = L"Editar Senha"; else if (campo == 10) param.title = L"Nome da Nova Pasta";
     else if (campo == 11) param.title = L"Renomear Arquivo/Pasta";
+    else if (campo == 6) param.title = L"Chave privada SSH (arquivo no PS4, vazio = senha)";
     param.type = (OrbisImeType)0;
 
     if (sceImeDialogInit(&param, NULL) >= 0) { esperandoInputFTP = true; pthread_t t; pthread_create(&t, NULL, threadPollerIMEFTP, NULL); pthread_detach(t); }
 }
 
 void acessarFTPDir(int index, const char* path) {
+    if (ftpEhSftp(index)) { sftpListarPainel(index, path, false); return; }
     int ctrl_sock = ftp_connect_control(index); if (ctrl_sock < 0) return;
     char resp[2048]; char cmdUser[128], cmdPass[128];
     sprintf(cmdUser, "USER %s", listaServidoresFTP[index].user); send_ftp_cmd(ctrl_sock, cmdUser, resp);
@@ -629,12 +864,22 @@ void acessarFTP(int index, const char* path) {
     servidorAtualFTPIndex = index;
     sprintf(msgStatus, "CONECTANDO..."); msgTimer = 180;
 
-    int ctrl_sock = ftp_connect_control(index);
-    if (ctrl_sock < 0) { sprintf(msgStatus, "PC NAO ENCONTRADO!"); msgTimer = 400; return; }
-    close(ctrl_sock);
+    char inicio[1024]; snprintf(inicio, sizeof(inicio), "%s", path);
+    if (ftpEhSftp(index)) {
+        bool ok = sftpOp(index, [&](HnSsh* c) {
+            if (strcmp(inicio, "/") == 0) { char casa[1024]; if (hnSftpCaminhoReal(c, ".", casa, sizeof(casa))) snprintf(inicio, sizeof(inicio), "%s", casa); }
+            return true;
+        });
+        if (!ok) return;   // a mensagem do erro (endereço, login, chave) já está em msgStatus
+    }
+    else {
+        int ctrl_sock = ftp_connect_control(index);
+        if (ctrl_sock < 0) { sprintf(msgStatus, "PC NAO ENCONTRADO!"); msgTimer = 400; return; }
+        close(ctrl_sock);
+    }
 
-    strcpy(currentFtpPathEsq, path);
-    strcpy(currentFtpPathDir, path);
+    strcpy(currentFtpPathEsq, inicio);
+    strcpy(currentFtpPathDir, inicio);
 
     if (ftpSelecionandoUpload) {
         ftpL2State = 0; painelDuplo = false; painelAtivo = 1;
@@ -650,6 +895,7 @@ void acessarFTP(int index, const char* path) {
 }
 
 void acessarFTPEsq(int index, const char* path) {
+    if (ftpEhSftp(index)) { sftpListarPainel(index, path, true); return; }
     int ctrl_sock = ftp_connect_control(index); if (ctrl_sock < 0) return;
     char resp[2048]; char cmdUser[128], cmdPass[128];
     sprintf(cmdUser, "USER %s", listaServidoresFTP[index].user); send_ftp_cmd(ctrl_sock, cmdUser, resp);
@@ -790,8 +1036,14 @@ void processar_deletar_ftp() {
                 char cmd[1100]; char urlSel[1024]; strcpy(urlSel, lItems[i]); int tam = strlen(urlSel);
                 if (tam > 0 && urlSel[tam - 1] == '/') { urlSel[tam - 1] = '\0'; snprintf(cmd, sizeof(cmd), "RMD %s", urlSel); }
                 else { snprintf(cmd, sizeof(cmd), "DELE %s", urlSel); }
-                int codigo = ftp_comando_codigo(servidorAtualFTPIndex, cmd);
-                apagado[i] = codigo >= 200 && codigo < 300;
+                if (ftpEhSftp(servidorAtualFTPIndex)) {
+                    bool pasta = tam > 0 && lItems[i][tam - 1] == '/';
+                    apagado[i] = sftpOp(servidorAtualFTPIndex, [&](HnSsh* c) { return hnSftpApagar(c, urlSel, pasta, true); });
+                }
+                else {
+                    int codigo = ftp_comando_codigo(servidorAtualFTPIndex, cmd);
+                    apagado[i] = codigo >= 200 && codigo < 300;
+                }
             }
             if (apagado[i]) apagados++; else falhas++;
         }
@@ -942,6 +1194,27 @@ static void* threadCopiarRemotoRemoto(void* arg) {
     FtpCopyJob* job = (FtpCopyJob*)arg;
     downloadEmSegundoPlano = true; totalFilaSessao = job->count; baixadosFilaSessao = 0;
     progressoAtualDownload = 0.0f;
+    if (ftpEhSftp(job->serverIndex)) {
+        char erro[240] = "";
+        HnSsh* c = hnSftpAbrir(job->serverIndex, erro, sizeof(erro));
+        if (!c) { snprintf(msgStatus, sizeof(msgStatus), "%.120s", erro); msgTimer = 400; downloadEmSegundoPlano = false; free(job); return NULL; }
+        char tmpRoot[256] = "/data/HyperNeiva/configuracao/temporario/ftp_copia";
+        sceKernelMkdir("/data/HyperNeiva/configuracao", 0777); sceKernelMkdir("/data/HyperNeiva/configuracao/temporario", 0777);
+        deletarPastaRecursivamente(tmpRoot); sceKernelMkdir(tmpRoot, 0777);
+        int seq = 0, falhas = 0;
+        for (int i = 0; i < job->count; i++) {
+            baixadosFilaSessao = i; progressoAtualDownload = (float)i / (float)job->count;
+            char* base = strrchr(job->paths[i], '/'); if (base) base++; else base = job->paths[i];
+            char dest[1024]; snprintf(dest, sizeof(dest), "%s%s%s", job->destFolder, strcmp(job->destFolder, "/") == 0 ? "" : "/", base);
+            snprintf(msgDownloadBg, sizeof(msgDownloadBg), "COPIANDO (SFTP): %.80s", base);
+            if (!sftpCopiarRemoto(c, job->paths[i], dest, job->isDir[i], tmpRoot, &seq)) falhas++;
+        }
+        hnSftpFechar(c);
+        deletarPastaRecursivamente(tmpRoot);
+        baixadosFilaSessao = job->count; downloadEmSegundoPlano = false;
+        if (falhas) snprintf(msgStatus, sizeof(msgStatus), "COPIA NO SERVIDOR: %d ITEM(NS) FALHARAM", falhas); else sprintf(msgStatus, "COPIA NO SERVIDOR CONCLUIDA!");
+        msgTimer = 240; free(job); return NULL;
+    }
     int ctrl = ftp_connect_control(job->serverIndex);
     if (ctrl < 0) {
         sprintf(msgStatus, "PC NAO ENCONTRADO!"); msgTimer = 240;
@@ -1026,7 +1299,7 @@ void acaoOpcaoFTP(int idxOpcao, int32_t uId) {
                     char destFtpPath[1024];
                     if (ftpSelecionandoUpload) {
                         if (ftpL2State == 2) strcpy(destFtpPath, currentFtpPathEsq);
-                        else strcpy(destFtpPath, "/");
+                        else strcpy(destFtpPath, ftpEhSftp(servidorAtualFTPIndex) ? currentFtpPathDir : "/");
                     }
                     else {
                         strcpy(destFtpPath, currentFtpPathDir);
@@ -1182,6 +1455,14 @@ void* threadPreviewFTP(void* arg) {
     totalFilaSessao = 1; baixadosFilaSessao = 0; progressoAtualDownload = 0.0f;
     sprintf(msgDownloadBg, "PREPARANDO VISUALIZACAO...");
 
+    if (ftpEhSftp(servidorAtualFTPIndex)) {
+        char erro[240] = ""; HnSsh* c = hnSftpAbrir(servidorAtualFTPIndex, erro, sizeof(erro));
+        bool ok = false;
+        if (c) { sftpMsg = "ABRINDO"; ok = hnSftpBaixar(c, remotePath, localPath, sftpProgresso); hnSftpFechar(c); }
+        downloadEmSegundoPlano = false;
+        if (!ok) { snprintf(msgStatus, sizeof(msgStatus), "%.120s", erro[0] ? erro : "NAO CONSEGUI BAIXAR PARA VER"); msgTimer = 300; free(arg); return NULL; }
+    }
+    else {
     int ctrl_sock = ftp_connect_control(servidorAtualFTPIndex);
     char resp[2048]; char cmdUser[128], cmdPass[128];
     sprintf(cmdUser, "USER %s", listaServidoresFTP[servidorAtualFTPIndex].user); send_ftp_cmd(ctrl_sock, cmdUser, resp);
@@ -1206,6 +1487,7 @@ void* threadPreviewFTP(void* arg) {
         } fclose(f);
     } close(data_sock); send_ftp_cmd(ctrl_sock, NULL, resp); close(ctrl_sock);
     downloadEmSegundoPlano = false;
+    }
 
     char* ext = strrchr(nomeArquivo, '.');
     if (ext && (strcasecmp(ext, ".png") == 0 || strcasecmp(ext, ".jpg") == 0 || strcasecmp(ext, ".jpeg") == 0)) {
@@ -1244,6 +1526,14 @@ void* threadDownloadFTP(void* arg) {
     downloadEmSegundoPlano = true; totalFilaSessao = 1; baixadosFilaSessao = 0; progressoAtualDownload = 0.0f;
     sprintf(msgDownloadBg, "INICIANDO DOWNLOAD DO PC...");
 
+    if (ftpEhSftp(servidorAtualFTPIndex)) {
+        char erro[240] = ""; HnSsh* c = hnSftpAbrir(servidorAtualFTPIndex, erro, sizeof(erro));
+        bool ok = false;
+        if (c) { sftpMsg = "BAIXANDO"; ok = hnSftpBaixar(c, remotePath, localPath, sftpProgresso); hnSftpFechar(c); }
+        downloadEmSegundoPlano = false;
+        if (!ok) { snprintf(msgStatus, sizeof(msgStatus), "%.120s", erro[0] ? erro : "DOWNLOAD SFTP FALHOU"); msgTimer = 300; unlink(localPath); free(arg); return NULL; }
+    }
+    else {
     int ctrl_sock = ftp_connect_control(servidorAtualFTPIndex);
     char resp[2048]; char cmdUser[128], cmdPass[128];
     sprintf(cmdUser, "USER %s", listaServidoresFTP[servidorAtualFTPIndex].user); send_ftp_cmd(ctrl_sock, cmdUser, resp);
@@ -1271,6 +1561,7 @@ void* threadDownloadFTP(void* arg) {
         } fclose(f);
     } close(data_sock); send_ftp_cmd(ctrl_sock, NULL, resp); close(ctrl_sock);
     downloadEmSegundoPlano = false;
+    }
 
     char* ext = strrchr(nomeArquivo, '.');
     if (ext && (strcasecmp(ext, ".pkg") == 0 || strcasecmp(ext, ".PKG") == 0)) {
@@ -1293,6 +1584,19 @@ void* threadUploadFTP(void* arg) {
 
     downloadEmSegundoPlano = true; totalFilaSessao = 1; baixadosFilaSessao = 0; progressoAtualDownload = 0.0f;
     sprintf(msgDownloadBg, "INICIANDO UPLOAD PARA O PC...");
+    if (ftpEhSftp(servidorAtualFTPIndex)) {
+        char destFolder[1024];
+        if (ftpSelecionandoUpload) strcpy(destFolder, ftpL2State == 2 ? currentFtpPathEsq : currentFtpPathDir);
+        else strcpy(destFolder, currentFtpPathDir);
+        char remoto[1300]; snprintf(remoto, sizeof(remoto), "%s%s%s", destFolder, strcmp(destFolder, "/") == 0 ? "" : "/", nomeArquivo);
+        char erro[240] = ""; HnSsh* c = hnSftpAbrir(servidorAtualFTPIndex, erro, sizeof(erro));
+        bool ok = false;
+        if (c) { sftpMsg = "ENVIANDO"; ok = hnSftpEnviar(c, localPath, remoto, sftpProgresso); hnSftpFechar(c); }
+        downloadEmSegundoPlano = false;
+        if (ok) sprintf(msgStatus, "ENVIO PARA O SERVIDOR CONCLUIDO!");
+        else snprintf(msgStatus, sizeof(msgStatus), "%.120s", erro[0] ? erro : "ENVIO SFTP FALHOU");
+        msgTimer = 240; free(arg); return NULL;
+    }
 
     int ctrl_sock = ftp_connect_control(servidorAtualFTPIndex);
     if (ctrl_sock < 0) { sprintf(msgStatus, "PC NAO ENCONTRADO PARA UPLOAD!"); msgTimer = 240; downloadEmSegundoPlano = false; free(arg); return NULL; }

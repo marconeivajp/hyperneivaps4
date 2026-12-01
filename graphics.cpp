@@ -4,7 +4,7 @@
 #include <stdio.h>
 
 // Headers do SDK do PS4 (OpenOrbis) necessários para o vídeo
-#ifndef _WIN32
+#ifndef HN_WIN_ANTIGO
 #include <orbis/libkernel.h>
 #include <orbis/VideoOut.h>
 #include <orbis/Pad.h>
@@ -30,7 +30,7 @@ void* buffers[2];
 // V39: Backup para o "Frozen Frame" (Global para V58)
 uint32_t* backupEmuFrame = NULL;
 
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
 SDL_Window* sdlWindow = NULL;
 SDL_Renderer* sdlRenderer = NULL;
 SDL_Texture* sdlTexture = NULL;
@@ -42,7 +42,7 @@ uint32_t* screenBuffer = NULL;
 // =========================================================================
 
 void inicializarVideo() {
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
     // SDL_Init movido para o main()
     sdlWindow = SDL_CreateWindow("Hyper Winds Player", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1920, 1080, SDL_WINDOW_SHOWN);
     if (!sdlWindow) {
@@ -82,7 +82,7 @@ void inicializarVideo() {
 #endif
 }
 
-#ifndef _WIN32
+#ifndef HN_WIN_ANTIGO
 // =========================================================================
 // APRESENTAÇÃO DE VÍDEO
 // A interface vai para uma de três camadas em RAM (uma sendo desenhada, uma pronta e uma em
@@ -165,7 +165,7 @@ unsigned graficosCapturaVoltas() { return capturaVoltas; }
 const uint8_t* graficosCapturaRgb() { return capturaRgb; }
 
 static uint64_t capturaAgoraUs() {
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
     return (uint64_t)SDL_GetTicks() * 1000;
 #else
     return sceKernelGetProcessTime();
@@ -175,8 +175,13 @@ static uint64_t capturaAgoraUs() {
 
 // Leitura com movntdqa (SSE4.1): na memória de vídeo (write-combining) busca 64 bytes de uma vez,
 // em vez de uma leitura lenta por instrução como o memcpy.
+#if defined(__x86_64__)
 #include <smmintrin.h>
+#endif
 static void capturaCopiarLinha(uint32_t* destino, const uint32_t* origem) {
+#if !defined(__x86_64__)
+    memcpy(destino, origem, 1920 * 4);   // ARM (Android): sem memória write-combining, a cópia comum basta
+#else
     __m128i* o = (__m128i*)origem;
     __m128i* d = (__m128i*)destino;
     for (int i = 0; i < 1920 * 4 / 16; i += 4) {
@@ -184,6 +189,7 @@ static void capturaCopiarLinha(uint32_t* destino, const uint32_t* origem) {
         __m128i c = _mm_stream_load_si128(o + i + 2), e = _mm_stream_load_si128(o + i + 3);
         _mm_store_si128(d + i, a); _mm_store_si128(d + i + 1, b); _mm_store_si128(d + i + 2, c); _mm_store_si128(d + i + 3, e);
     }
+#endif
 }
 
 // Leitura em paralelo: medido no console, uma thread só lia uns 40 MB/s da memória de vídeo
@@ -244,7 +250,7 @@ static void capturarFaixa(const uint32_t* tela) {
     if (capPendentes > 0 && capAlvo != tela) {
         uint64_t limite = capturaAgoraUs() + 60000;
         while (capPendentes > 0 && capturaAgoraUs() < limite) {
-#ifndef _WIN32
+#ifndef HN_WIN_ANTIGO
             sceKernelUsleep(300);
 #endif
         }
@@ -318,7 +324,7 @@ bool graficosFlipPendente() { return sceVideoOutIsFlipPending(video) > 0; }
 #endif
 
 uint32_t* obterBufferVideo() {
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
     return screenBuffer;
 #else
     if (desenhandoNaCamada) return camadasUI[camadaEscrita];
@@ -329,7 +335,7 @@ uint32_t* obterBufferVideo() {
 // Buffer que está na tela agora, para a imagem da tela que vai para a IA (network.cpp).
 // Lido sem trava: um quadro com "rasgo" de vez em quando não importa para quem só assiste.
 uint32_t* graficosTelaExibida() {
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
     return screenBuffer;
 #else
     if (desenhandoNaCamada) {
@@ -342,7 +348,7 @@ uint32_t* graficosTelaExibida() {
 }
 
 void submeterTela() {
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
     SDL_UpdateTexture(sdlTexture, NULL, screenBuffer, 1920 * 4);
     SDL_RenderClear(sdlRenderer);
     SDL_RenderCopy(sdlRenderer, sdlTexture, NULL, NULL);
@@ -368,7 +374,7 @@ void submeterTela() {
 }
 
 void submeterTelaSemPausa() {
-#ifdef _WIN32
+#ifdef HN_WIN_ANTIGO
     submeterTela();
 #else
     capturarFaixa((const uint32_t*)buffers[bA]);
@@ -383,15 +389,18 @@ void submeterTelaSemPausa() {
 // FUNÇÕES DE DESENHO ORIGINAIS
 // =========================================================================
 
+// Tamanho do quadro em que se desenha: 1920x1080; no celular em pe, o quadro vertical (menu_retrato.h).
+int hnQuadroW = 1920, hnQuadroH = 1080;
+
 void desenharRedimensionado(uint32_t* pixels, unsigned char* img, int imgW, int imgH, int dW, int dH, int posX, int posY) {
     if (!img || !pixels || dW <= 0 || dH <= 0) return;
     for (int y = 0; y < dH; y++) {
-        int pY = posY + y; if (pY < 0 || pY >= 1080) continue;
+        int pY = posY + y; if (pY < 0 || pY >= hnQuadroH) continue;
         for (int x = 0; x < dW; x++) {
-            int pX = posX + x; if (pX < 0 || pX >= 1920) continue;
+            int pX = posX + x; if (pX < 0 || pX >= hnQuadroW) continue;
             int oX = (x * imgW) / dW; int oY = (y * imgH) / dH;
             int idx = (oY * imgW + oX) * 4; uint8_t a = img[idx + 3];
-            if (a > 0) pixels[pY * 1920 + pX] = (a << 24) | (img[idx + 0] << 16) | (img[idx + 1] << 8) | img[idx + 2];
+            if (a > 0) pixels[pY * hnQuadroW + pX] = (a << 24) | (img[idx + 0] << 16) | (img[idx + 1] << 8) | img[idx + 2];
         }
     }
 }
@@ -399,13 +408,13 @@ void desenharRedimensionado(uint32_t* pixels, unsigned char* img, int imgW, int 
 void desenharRedimensionadoEspelhado(uint32_t* pixels, unsigned char* img, int imgW, int imgH, int dW, int dH, int posX, int posY, bool espelharH, bool espelharV) {
     if (!img || !pixels || dW <= 0 || dH <= 0) return;
     for (int y = 0; y < dH; y++) {
-        int pY = posY + y; if (pY < 0 || pY >= 1080) continue;
+        int pY = posY + y; if (pY < 0 || pY >= hnQuadroH) continue;
         for (int x = 0; x < dW; x++) {
-            int pX = posX + x; if (pX < 0 || pX >= 1920) continue;
+            int pX = posX + x; if (pX < 0 || pX >= hnQuadroW) continue;
             int oX = espelharH ? ((dW - 1 - x) * imgW) / dW : (x * imgW) / dW;
             int oY = espelharV ? ((dH - 1 - y) * imgH) / dH : (y * imgH) / dH;
             int idx = (oY * imgW + oX) * 4; uint8_t a = img[idx + 3];
-            if (a > 0) pixels[pY * 1920 + pX] = (a << 24) | (img[idx + 0] << 16) | (img[idx + 1] << 8) | img[idx + 2];
+            if (a > 0) pixels[pY * hnQuadroW + pX] = (a << 24) | (img[idx + 0] << 16) | (img[idx + 1] << 8) | img[idx + 2];
         }
     }
 }
@@ -414,13 +423,13 @@ void desenharDiscoRedondo(uint32_t* pixels, unsigned char* img, int imgW, int im
     if (!img || !pixels || dW <= 0 || dH <= 0) return;
     float r = dW / 2.0f;
     for (int y = 0; y < dH; y++) {
-        int pY = posY + y; if (pY < 0 || pY >= 1080) continue;
+        int pY = posY + y; if (pY < 0 || pY >= hnQuadroH) continue;
         for (int x = 0; x < dW; x++) {
-            int pX = posX + x; if (pX < 0 || pX >= 1920) continue;
+            int pX = posX + x; if (pX < 0 || pX >= hnQuadroW) continue;
             float dx = x - r; float dy = y - r;
             if ((dx * dx + dy * dy) <= (r * r)) {
                 int idx = ((y * imgH / dH) * imgW + (x * imgW / dW)) * 4; uint8_t a = img[idx + 3];
-                if (a > 0) pixels[pY * 1920 + pX] = (a << 24) | (img[idx + 0] << 16) | (img[idx + 1] << 8) | img[idx + 2];
+                if (a > 0) pixels[pY * hnQuadroW + pX] = (a << 24) | (img[idx + 0] << 16) | (img[idx + 1] << 8) | img[idx + 2];
             }
         }
     }
@@ -455,9 +464,9 @@ void desenharTexto(uint32_t* pixels, const char* texto, int tam, int x, int y, u
             stbtt_MakeCodepointBitmap(&font, b, w, h, w, s, s, caractere);
             for (int cy = 0; cy < h; ++cy) for (int cx = 0; cx < w; ++cx) {
                 int pX = curX + x0 + cx; int pY = y + asc + y0 + cy;
-                if (pX >= 0 && pX < 1920 && pY >= 0 && pY < 1080) {
+                if (pX >= 0 && pX < hnQuadroW && pY >= 0 && pY < hnQuadroH) {
                     uint8_t alpha = b[cy * w + cx];
-                    if (alpha > 30) pixels[pY * 1920 + pX] = cor;
+                    if (alpha > 30) pixels[pY * hnQuadroW + pX] = cor;
                 }
             }
             free(b);

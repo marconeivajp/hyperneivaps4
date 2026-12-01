@@ -117,6 +117,11 @@ void preencherOpcoesContexto(const char* nomeArquivo) {
 
 // Nome que a pasta ainda lista mas cujo arquivo não existe (stat dá ENOENT): ficava na tela
 // depois de apagado (baixado/telegram com PKGs já removidos) e "apagar" de novo não mudava nada.
+#ifdef HN_ANDROID
+#define HN_MSG_SEM_ACESSO "SEM PERMISSAO: Explorar > Liberar acesso a todos os arquivos"
+#else
+#define HN_MSG_SEM_ACESSO "ERRO 13: SEM PERMISSAO DE ROOT"
+#endif
 static bool nomeSemArquivo(const char* caminho) {
     struct stat st;
     if (stat(caminho, &st) == 0 || errno != ENOENT) return false;
@@ -127,7 +132,7 @@ static bool nomeSemArquivo(const char* caminho) {
 void listarDiretorio(const char* path) {
     DIR* d = opendir(path);
     if (!d) {
-        if (errno == EACCES) sprintf(msgStatus, "ERRO 13: SEM PERMISSAO DE ROOT");
+        if (errno == EACCES) sprintf(msgStatus, HN_MSG_SEM_ACESSO);
         else if (errno == ENOENT) sprintf(msgStatus, "ERRO 2: INVISIVEL (SANDBOX) - %s", path);
         else sprintf(msgStatus, "ERRO %d AO ABRIR USB", errno); msgTimer = 240; return;
     }
@@ -159,7 +164,7 @@ void listarDiretorio(const char* path) {
 void listarDiretorioEsq(const char* path) {
     DIR* d = opendir(path);
     if (!d) {
-        if (errno == EACCES) sprintf(msgStatus, "ERRO 13: SEM PERMISSAO DE ROOT");
+        if (errno == EACCES) sprintf(msgStatus, HN_MSG_SEM_ACESSO);
         else if (errno == ENOENT) sprintf(msgStatus, "ERRO 2: INVISIVEL (SANDBOX) - %s", path);
         else sprintf(msgStatus, "ERRO %d AO ABRIR USB", errno); msgTimer = 240; return;
     }

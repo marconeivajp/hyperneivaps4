@@ -230,6 +230,41 @@ static int iconeDoItem(const char* nome, MenuLevel menu) {
 static void drawSimpleIcon(uint32_t* p, const char* name, MenuLevel menu, int drawX, int drawY, int iconSize) {
     desenharIcone(p, iconeDoItem(name, menu), iconSize, drawX + 4, drawY + (listH - iconSize) / 2);
 }
+// ---- Toque direto (celular): cada item desenhado registra seu retângulo; um toque nele seleciona o item.
+struct HnAlvoToque { int x, y, w, h, indice, painel; };
+static HnAlvoToque hnAlvos[96];
+static int hnTotalAlvos = 0, hnAlvosQuadro = -1;
+static MenuLevel hnAlvosMenu = ROOT;
+static void hnRegistrarAlvo(int x, int y, int w, int h, int indice, int painel) {
+    if (hnAlvosQuadro != frameContadorGlobal) { hnTotalAlvos = 0; hnAlvosQuadro = frameContadorGlobal; hnAlvosMenu = menuAtual; }
+    if (hnTotalAlvos >= 96) return;
+    HnAlvoToque a = { x, y, w, h, indice, painel };
+    hnAlvos[hnTotalAlvos++] = a;
+}
+// Alvos: painel 0/1 = item da lista (esquerda/direita), 2 = linha do menu de opções, 3 = voltar, 4 = opções.
+void hnAlvoRegistrar(int x, int y, int w, int h, int indice, int painel) { hnRegistrarAlvo(x, y, w, h, indice, painel); }
+int hnIconeDoItem(const char* nome, MenuLevel menu) { return iconeDoItem(nome, menu); }
+// Toque no quadro: seleciona o que foi tocado e diz qual botão apertar (0 nada, 1 X, 2 Bolinha, 3 Triângulo).
+int hnToqueNaLista(int x, int y) {
+    extern bool showOpcoes;
+    extern int selOpcao;
+    if (hnAlvosMenu != menuAtual) return 0;
+    for (int i = hnTotalAlvos - 1; i >= 0; i--) {   // o último desenhado fica por cima
+        const HnAlvoToque& a = hnAlvos[i];
+        if (x < a.x || x >= a.x + a.w || y < a.y || y >= a.y + a.h) continue;
+        if (a.painel == 3) return 2;
+        if (a.painel == 4) return 3;
+        if (a.painel == 5) return 0;   // área que só bloqueia (folha de opções)
+        if (a.painel >= 10) { extern int hnToqueAlvoExtra(int painel, int indice); return hnToqueAlvoExtra(a.painel, a.indice); }
+        if (a.painel == 2) { selOpcao = a.indice; return 1; }
+        if (showOpcoes) return 0;
+        if (a.painel == 0) { if (painelDuplo) painelAtivo = 0; selEsq = a.indice; }
+        else { if (painelDuplo) painelAtivo = 1; sel = a.indice; }
+        return 1;
+    }
+    return 0;
+}
+
 void desenharListas(uint32_t* p, int refPainel) {
     int sAtual = (refPainel == 0) ? selEsq : sel;
     int oAtual = (refPainel == 0) ? offEsq : off;
@@ -301,6 +336,7 @@ void desenharListas(uint32_t* p, int refPainel) {
 
             if (drawY > 1280 || drawY + itemH < -200) continue;
 
+            hnRegistrarAlvo(drawX, drawY, itemW, itemH, i, refPainel);
             int cacheIdx = getCachedImage(i);
             if (cacheIdx == -1) {
                 int freeSlot = getFreeCacheSlot();
@@ -374,6 +410,7 @@ void desenharListas(uint32_t* p, int refPainel) {
 
                 int drawY = centerY + (centerH - drawH) / 2;
                 if (drawX > 1920 || drawX + drawW < 0) continue;
+                hnRegistrarAlvo(drawX, drawY, drawW, drawH, i, refPainel);
 
                 int cacheIdx = getCachedImage(i);
                 if (cacheIdx == -1) {
@@ -485,6 +522,7 @@ void desenharListas(uint32_t* p, int refPainel) {
             uint8_t aT = (uint8_t)(((corTexto >> 24) & 0xFF) * opacityMulti); corTexto = (aT << 24) | (corTexto & 0x00FFFFFF);
 
             int drawX = currentX + animOffsetX; int drawY = currentY + animOffsetY;
+            if (opacityMulti > 0.2f) hnRegistrarAlvo(drawX, drawY, larguraItem, listH, gIdx, refPainel);
 
             if (aF > 10) { for (int by = 0; by < listH; by++) { for (int bx = 0; bx < larguraItem; bx++) { int pxX = drawX + bx; int pyY = drawY + by; if (pxX >= 0 && pxX < 1920 && pyY >= 0 && pyY < 1080) p[pyY * 1920 + pxX] = corFundo; } } }
 

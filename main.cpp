@@ -544,8 +544,9 @@ int main(void) {
             ultimos_botoes = botoesFisicos;
         }
 
-        extern void atenderFimDeVideo(), conquistasAtualizar(), remotoAtender();
+        extern void atenderFimDeVideo(), conquistasAtualizar(), remotoAtender(), agendaVerificarLembretes();
         remotoAtender();
+        agendaVerificarLembretes();   // lembretes da agenda (Ferramentas > Agenda), a cada 2 s
         atenderFimDeVideo();
         conquistasAtualizar();
 
@@ -601,6 +602,18 @@ int main(void) {
 
         atualizarImePasta(); atualizarImePasta_explorar();
 
+#ifdef HN_ANDROID
+        // Celular em pé: as telas de lista têm desenho vertical próprio (menu_retrato.h).
+        {
+            extern bool hnRetratoQuadro(uint32_t* p);
+            if (hnRetratoQuadro(p)) {
+                extern void hnAtualizarExtracao();
+                hnAtualizarExtracao();
+                submeterTela();
+                continue;
+            }
+        }
+#endif
         desenharInterface(p);
         extern void desenharRelogio(uint32_t* p);
         desenharRelogio(p);
@@ -635,6 +648,9 @@ int main(void) {
         // QR com o link do controle pelo celular (network.cpp): no começo ou com L3 + R3.
         extern void remotoDesenharQr(uint32_t* p);
         remotoDesenharQr(p);
+        // Navegador ao lado e aviso de atualização (controles_tela.h), por cima de qualquer tela.
+        extern void hnCamadaDesenhar(uint32_t* p);
+        hnCamadaDesenhar(p);
 
         submeterTela();
     }

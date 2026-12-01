@@ -195,6 +195,18 @@ static const float pianoFreqsBase[13] = {
     369.99f, 392.00f, 415.30f, 440.00f, 466.16f, 493.88f, 523.25f
 };
 
+#ifdef HN_ANDROID
+// Teclado físico (Android): 88 notas fixas, do Lá0 ao Dó8, uma por tecla (mapa em hn_plat/plat_pad.c).
+extern "C" void hnPlatPianoTeclado(bool ligar);
+extern "C" int hnPlatPianoNotas(uint8_t notas[88]);
+extern "C" bool hnPlatPianoTemTeclado(void);
+extern "C" const char* hnPlatPianoRotulo(int nota);
+#define PIANO_TECLAS 88
+static volatile uint8_t tecladoNotas[PIANO_TECLAS];
+static float tecladoFases[PIANO_TECLAS], tecladoVolume[PIANO_TECLAS];
+static void desenharPianoCompleto(uint32_t* p, int oitava, const volatile bool* teclasPad);
+#endif
+
 #define NUM_GRUPOS_VIOLAO 7
 static volatile int acordeAtual = 0;
 static volatile int grupoAcordeAtual = 0;
@@ -383,8 +395,16 @@ void renderizarInstrumentos(uint32_t* p) {
         if (modoInstrumento == 0) {
             char txtOitava[128]; sprintf(txtOitava, "Escala Musical Atual: Oitava %d", 4 + oitavaOffset);
             desenharTexto(p, txtOitava, 30, 50, 150, 0xFF00FF00);
+#ifdef HN_ANDROID
+            desenharTexto(p, "Teclado do PC: cada tecla toca uma nota fixa (88 notas, LA0 a DO8)  |  [ESC] Sair", 22, 700, 158, 0xFFAAAAAA);
+#endif
 
+#ifdef HN_ANDROID
+            // Mais baixo: embaixo dele entra a faixa das 88 teclas do teclado do PC (o painel de acordes começa em 820).
+            int startX = 360; int startY = 205; int whiteW = 150; int whiteH = 360; int blackW = 80; int blackH = 215;
+#else
             int startX = 360; int startY = 220; int whiteW = 150; int whiteH = 500; int blackW = 80; int blackH = 300;
+#endif
             int whiteMap[8] = { 0, 2, 4, 5, 7, 9, 11, 12 };
             const char* whiteLabels[8] = { "[ESQ]", "[BAIXO]", "[DIR]", "[CIMA]", "[QUAD]", "[ X ]", "[BOLA]", "[R3]" };
             const char* whiteNotes[8] = { "DO", "RE", "MI", "FA", "SOL", "LA", "SI", "DO" };
@@ -410,6 +430,9 @@ void renderizarInstrumentos(uint32_t* p) {
                 for (int y = 0; y < blackH; y++) { for (int x = 0; x < blackW; x++) p[(startY + y) * 1920 + (kX + x)] = color; }
                 desenharTexto(p, blackLabels[i], 18, kX + 10, startY + blackH - 30, 0xFFFFFFFF);
             }
+#ifdef HN_ANDROID
+            desenharPianoCompleto(p, oitavaOffset, pianoKeysPressionadas);
+#endif
         }
         else {
             desenharTexto(p, "MAO ESQUERDA: Analogico (L3) escolhe o Acorde", 25, 50, 200, 0xFF00FF00);
@@ -545,6 +568,16 @@ void renderizarInstrumentos(uint32_t* p) {
 // THREAD DE ÁUDIO & CONTROLE EM TEMPO REAL
 // =======================================================
 void misturarAudioPiano(int16_t* bufferAudio, size_t frames) {
+#ifdef HN_ANDROID
+    {
+        bool tocarPeloTeclado = menuAtual == MENU_INSTRUMENTOS && modoInstrumento == 0 && violaoMenuEstado == 0;
+        hnPlatPianoTeclado(tocarPeloTeclado);
+        uint8_t n[PIANO_TECLAS] = { 0 };
+        if (tocarPeloTeclado) hnPlatPianoNotas(n);
+        for (int k = 0; k < PIANO_TECLAS; k++) tecladoNotas[k] = n[k];
+        if (!tocarPeloTeclado) for (int k = 0; k < PIANO_TECLAS; k++) { tecladoVolume[k] = 0.0f; tecladoFases[k] = 0.0f; }
+    }
+#endif
     if (menuAtual != MENU_INSTRUMENTOS) {
         for (int k = 0; k < 13; k++) { pianoKeysPressionadas[k] = false; volumeTecla[k] = 0.0f; pianoFases[k] = 0.0f; }
         for (int k = 0; k < 6; k++) ks_delayLength[k] = 0;
@@ -748,6 +781,18 @@ void misturarAudioPiano(int16_t* bufferAudio, size_t frames) {
                     if (pianoFases[k] > 2.0f * 3.1415926535f) pianoFases[k] -= 2.0f * 3.1415926535f;
                 }
             }
+#ifdef HN_ANDROID
+            for (int k = 0; k < PIANO_TECLAS; k++) {
+                if (tecladoNotas[k]) { tecladoVolume[k] += 0.005f; if (tecladoVolume[k] > 1.0f) tecladoVolume[k] = 1.0f; }
+                else if (tecladoVolume[k] > 0.0f) { tecladoVolume[k] -= 0.002f; if (tecladoVolume[k] <= 0.0f) { tecladoVolume[k] = 0.0f; tecladoFases[k] = 0.0f; } }
+                if (tecladoVolume[k] > 0.0f) {
+                    float freq = 27.5f * powf(2.0f, k / 12.0f);   // nota 0 = Lá0 (27,5 Hz)
+                    mixTotal += sinf(tecladoFases[k]) * (9000.0f * tecladoVolume[k]);
+                    tecladoFases[k] += (2.0f * 3.1415926535f * freq) / 48000.0f;
+                    if (tecladoFases[k] > 2.0f * 3.1415926535f) tecladoFases[k] -= 2.0f * 3.1415926535f;
+                }
+            }
+#endif
         }
         else {
             for (int k = 0; k < 6; k++) {
@@ -781,6 +826,47 @@ void misturarAudioPiano(int16_t* bufferAudio, size_t frames) {
         }
     }
 }
+
+#ifdef HN_ANDROID
+// Faixa com as 88 teclas embaixo do piano grande: mostra a tecla do PC de cada nota e acende o que toca,
+// inclusive nas oitavas que o piano grande não mostra. A oitava do piano grande fica destacada.
+static void desenharPianoCompleto(uint32_t* p, int oitava, const volatile bool* teclasPad) {
+    const int brancas = 52, larg = 36, x0 = (1920 - brancas * larg) / 2, y0 = 640, altB = 150, altP = 90, largP = 24;
+    static const bool ehBranca[12] = { true, false, true, true, false, true, false, true, true, false, true, false };   // a partir de Lá
+    int padInicio = 39 + 12 * oitava;   // Dó da oitava do piano grande (Dó4 = nota 39)
+    bool acesa[PIANO_TECLAS];
+    for (int i = 0; i < PIANO_TECLAS; i++) acesa[i] = tecladoNotas[i] != 0;
+    for (int k = 0; k < 13; k++) if (teclasPad[k] && padInicio + k >= 0 && padInicio + k < PIANO_TECLAS) acesa[padInicio + k] = true;
+    int xBranca[PIANO_TECLAS];
+    for (int i = 0, b = 0; i < PIANO_TECLAS; i++) { xBranca[i] = x0 + b * larg; if (ehBranca[i % 12]) b++; }
+    desenharTexto(p, "Teclas do PC", 18, x0, y0 - 50, 0xFF888888);
+    for (int i = 0; i < PIANO_TECLAS; i++) {
+        if (!ehBranca[i % 12]) continue;
+        bool naOitava = i >= padInicio && i <= padInicio + 12;
+        uint32_t cor = acesa[i] ? 0xFF00AAFF : naOitava ? 0xFFCCE6FF : 0xFFEEEEEE;
+        int x = xBranca[i];
+        for (int y = 0; y < altB; y++) for (int dx = 0; dx < larg; dx++)
+            p[(y0 + y) * 1920 + x + dx] = (dx == 0 || dx == larg - 1 || y == altB - 1) ? 0xFF555555 : cor;
+        const char* r = hnPlatPianoRotulo(i);
+        int lr = (int)strlen(r);
+        desenharTexto(p, r, 16, x + (larg - lr * 9) / 2, y0 + altB - 28, acesa[i] ? 0xFFFFFFFF : 0xFF333333);
+        if ((i + 9) % 12 == 0) {   // Dó: marca a oitava embaixo
+            char t[8]; snprintf(t, sizeof(t), "DO%d", (i + 9) / 12);
+            desenharTexto(p, t, 16, x + 2, y0 + altB + 4, 0xFF00FF00);
+        }
+    }
+    for (int i = 0; i < PIANO_TECLAS; i++) {
+        if (ehBranca[i % 12]) continue;
+        int x = xBranca[i] - largP / 2;   // fica entre a branca anterior e a seguinte
+        uint32_t cor = acesa[i] ? 0xFF00AAFF : 0xFF222222;
+        for (int y = 0; y < altP; y++) for (int dx = 0; dx < largP; dx++) p[(y0 + y) * 1920 + x + dx] = cor;
+        const char* r = hnPlatPianoRotulo(i);
+        int lr = (int)strlen(r);
+        // Rótulo das pretas fica acima da faixa.
+        desenharTexto(p, r, 14, x + (largP - lr * 8) / 2, y0 - 24, acesa[i] ? 0xFF00AAFF : 0xFFBBBBBB);
+    }
+}
+#endif
 
 void resetarEstadoInstrumentos() {
     violaoMenuEstado = 0;

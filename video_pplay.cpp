@@ -1,3 +1,5 @@
+// Player mpv: só no PS4 (não é chamado por nenhum módulo; Android e Windows não têm libmpv).
+#if !defined(HN_ANDROID) && !defined(HN_WINDOWS)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -173,3 +175,4 @@ void executarAcaoMPV(int id) {
         mpv_command(mpv_ctx, cmd);
     }
 }
+#endif // HN_ANDROID

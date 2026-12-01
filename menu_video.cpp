@@ -97,6 +97,7 @@ static uint32_t* iconeNoTamanho(int id, int tamanho) {
     return ic->escalado;
 }
 
+extern int hnQuadroW, hnQuadroH;
 void desenharIcone(uint32_t* tela, int id, int tamanho, int posX, int posY) {
     if (id < 0 || id >= TOTAL_ICONES_EMBUTIDOS || tamanho <= 0) return;
     uint32_t* icone = iconeNoTamanho(id, tamanho);
@@ -104,19 +105,19 @@ void desenharIcone(uint32_t* tela, int id, int tamanho, int posX, int posY) {
 
     for (int y = 0; y < tamanho; y++) {
         int py = posY + y;
-        if (py < 0 || py >= 1080) continue;
+        if (py < 0 || py >= hnQuadroH) continue;
         for (int x = 0; x < tamanho; x++) {
             int px = posX + x;
-            if (px < 0 || px >= 1920) continue;
+            if (px < 0 || px >= hnQuadroW) continue;
             uint32_t cor = icone[y * tamanho + x];
             uint32_t a = cor >> 24;
             if (a < 6) continue;
-            if (a > 248) { tela[py * 1920 + px] = cor | 0xFF000000; continue; }
-            uint32_t fundo = tela[py * 1920 + px], inv = 255 - a;
+            if (a > 248) { tela[py * hnQuadroW + px] = cor | 0xFF000000; continue; }
+            uint32_t fundo = tela[py * hnQuadroW + px], inv = 255 - a;
             uint32_t r = (((cor >> 16) & 255) * a + ((fundo >> 16) & 255) * inv) / 255;
             uint32_t g = (((cor >> 8) & 255) * a + ((fundo >> 8) & 255) * inv) / 255;
             uint32_t b = ((cor & 255) * a + (fundo & 255) * inv) / 255;
-            tela[py * 1920 + px] = 0xFF000000 | (r << 16) | (g << 8) | b;
+            tela[py * hnQuadroW + px] = 0xFF000000 | (r << 16) | (g << 8) | b;
         }
     }
 }

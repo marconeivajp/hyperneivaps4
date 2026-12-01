@@ -338,7 +338,7 @@ bool fazerUploadArquivoParaNuvem(const char* localPath, const char* remoteFilePa
     }
     fseek(fLocal, 0, SEEK_END); long fileSize = ftell(fLocal); fseek(fLocal, 0, SEEK_SET);
 
-    char* nomeExibido = strrchr(localPath, '/'); if (nomeExibido) nomeExibido++; else nomeExibido = (char*)localPath;
+    char* nomeExibido = (char*)strrchr(localPath, '/'); if (nomeExibido) nomeExibido++; else nomeExibido = (char*)localPath;
 
     if (fileSize <= 0) {
         fclose(fLocal);
@@ -673,7 +673,7 @@ void fazerUploadDropbox(const char* localPath) {
     if (localPath[len - 1] == '/') { sprintf(msgStatus, "ERRO: SELECIONE UM ARQUIVO, NAO PASTA"); msgTimer = 180; return; }
 
     unlink(caminhoFilaUpload);
-    char* nomeArquivo = strrchr(localPath, '/'); if (nomeArquivo) nomeArquivo++; else nomeArquivo = (char*)localPath;
+    char* nomeArquivo = (char*)strrchr(localPath, '/'); if (nomeArquivo) nomeArquivo++; else nomeArquivo = (char*)localPath;
     char remoteDest[1024]; sprintf(remoteDest, "/HyperNeiva_Uploads/%s", nomeArquivo);
 
     adicionarNaFilaUpload(localPath, remoteDest);
@@ -796,7 +796,7 @@ void acessarDropbox(const char* path) {
     char token[2048] = { 0 };
     obterTokenValido(token);
 
-    if (strlen(token) < 15) { sprintf(msgStatus, "ERRO: TOKEN NO TXT INVALIDO"); memset(nomes, 0, sizeof(nomes)); strcpy(nomes[0], "Verifique o arquivo .txt"); totalItens = 1; menuAtual = MENU_BAIXAR_DROPBOX_LISTA; sel = 0; off = 0; return; }
+    if (strlen(token) < 15) { extern void chavesAbrirServico(const char*, const char*); chavesAbrirServico("dropbox", "Dropbox recusou o token: preencha o Refresh token de novo."); return; }
 
     sprintf(msgStatus, "CONECTANDO A API..."); atualizarBarra(0.3f); msgTimer = 180;
     int tpl = sceHttpCreateTemplate(httpCtxId, "HyperNeiva/1.0", ORBIS_HTTP_VERSION_1_1, 1);
@@ -1455,7 +1455,7 @@ void escolhaPkgControles(uint32_t botoes, uint32_t antigos) {
 
 void iniciarDownload(const char* url) {
     if (!url || strlen(url) < 2) return;
-    char nomeArquivo[128] = "arquivo.bin"; char* ref = strrchr(url, '/'); if (ref) { strncpy(nomeArquivo, ref + 1, 127); nomeArquivo[127] = '\0'; }
+    char nomeArquivo[128] = "arquivo.bin"; char* ref = (char*)strrchr(url, '/'); if (ref) { strncpy(nomeArquivo, ref + 1, 127); nomeArquivo[127] = '\0'; }
     char* ptrInterrogacao = strchr(nomeArquivo, '?'); if (ptrInterrogacao) *ptrInterrogacao = '\0';
     char* ptrHash = strchr(nomeArquivo, '#'); if (ptrHash) *ptrHash = '\0';
     char nomeLimpo[128] = { 0 }; int j = 0;
@@ -1481,7 +1481,7 @@ void iniciarDownload(const char* url) {
 
 static void iniciarDownloadFila(const char* url) {
     if (!url || strlen(url) < 2) return;
-    char nomeArquivo[128] = "arquivo.bin"; char* ref = strrchr(url, '/'); if (ref) { strncpy(nomeArquivo, ref + 1, 127); nomeArquivo[127] = '\0'; }
+    char nomeArquivo[128] = "arquivo.bin"; char* ref = (char*)strrchr(url, '/'); if (ref) { strncpy(nomeArquivo, ref + 1, 127); nomeArquivo[127] = '\0'; }
     char* ptrInterrogacao = strchr(nomeArquivo, '?'); if (ptrInterrogacao) *ptrInterrogacao = '\0';
     char* ptrHash = strchr(nomeArquivo, '#'); if (ptrHash) *ptrHash = '\0';
     char nomeLimpo[128] = { 0 }; int j = 0;
@@ -1547,7 +1547,7 @@ void fazerDownloadArquivoDaNuvem(const char* remotePath, const char* localPath) 
     char token[2048] = { 0 };
     obterTokenValido(token);
     if (strlen(token) < 15) return;
-    char* nomeArquivo = strrchr(remotePath, '/'); if (nomeArquivo) nomeArquivo++; else nomeArquivo = (char*)remotePath;
+    char* nomeArquivo = (char*)strrchr(remotePath, '/'); if (nomeArquivo) nomeArquivo++; else nomeArquivo = (char*)remotePath;
     sprintf(msgStatus, "BAIXANDO: %s", nomeArquivo); atualizarBarra(0.5f);
     int tpl = sceHttpCreateTemplate(httpCtxId, "HyperNeiva/1.0", ORBIS_HTTP_VERSION_1_1, 1); sceHttpsSetSslCallback(tpl, skipSslCallback, NULL); sceHttpSetAutoRedirect();
     const char* apiUrl = "https://content.dropboxapi.com/2/files/download"; int conn = sceHttpCreateConnectionWithURL(tpl, apiUrl, 1); int req = sceHttpCreateRequestWithURL(conn, ORBIS_METHOD_POST, apiUrl, 0);

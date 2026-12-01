@@ -74,7 +74,9 @@ static void remotoLog(const char* formato, ...);
 static void remotoDormir(int ms);
 bool remotoMeuIp(char* saida, int tamanho);
 
-#ifdef HN_PC
+#if defined(HN_PC) || defined(HN_ANDROID)
+// PC e Android (Linux): as constantes do sistema. Com os números do PS4 o Android ignorava os
+// tempos limite (o recv da busca de aparelhos esperava para sempre) e o multicast do SSDP.
 #define HN_SO_REUSEADDR SO_REUSEADDR
 #ifdef SO_REUSEPORT
 #define HN_SO_REUSEPORT SO_REUSEPORT
@@ -3564,7 +3566,9 @@ static bool pcRotas(RemotoConexao* c, const char* alvo, const char* query, long 
     return true;
 }
 
+static bool aparelhoRota(int fd, const char* query);   // controles_tela.h
 static bool remotoRotasTela(RemotoConexao* c, const char* alvo, const char* query, long long tamCorpo, bool* tratou) {
+    if (!strcmp(alvo, "/aparelho")) { *tratou = true; return aparelhoRota(c->fd, query); }
     if (!strncmp(alvo, "/ia/", 4)) return iaRotas(c, alvo, query, tamCorpo, tratou);
     if (!strncmp(alvo, "/pc/", 4)) return pcRotas(c, alvo, query, tamCorpo, tratou);
     if (!strncmp(alvo, "/chaves/", 8)) return chavesRotas(c, alvo, query, tamCorpo, tratou);
@@ -4729,7 +4733,17 @@ static bool iaAbrirTecladoBase(int32_t usuario, const char* titulo, int limite, 
     for (const unsigned char* t = (const unsigned char*)titulo; *t && n < 95; t++) titulo16[n++] = *t < 128 ? *t : '?';
     titulo16[n] = 0;
     memset(iaImeTexto, 0, sizeof(iaImeTexto));
-    if (inicial) { int k = 0; for (const unsigned char* t = (const unsigned char*)inicial; *t && k < limite; t++) iaImeTexto[k++] = *t; }
+    if (inicial) {
+        // UTF-8 -> UTF-16 (antes cada byte virava uma letra e os acentos do texto inicial saíam trocados).
+        int k = 0;
+        for (const unsigned char* t = (const unsigned char*)inicial; *t && k < limite && k < 2048; ) {
+            uint32_t cp = *t++;
+            if (cp >= 0xC0 && cp < 0xE0 && (*t & 0xC0) == 0x80) cp = ((cp & 0x1F) << 6) | (*t++ & 0x3F);
+            else if (cp >= 0xE0 && cp < 0xF0 && (t[0] & 0xC0) == 0x80 && (t[1] & 0xC0) == 0x80) { cp = ((cp & 0x0F) << 12) | ((t[0] & 0x3F) << 6) | (t[1] & 0x3F); t += 2; }
+            else if (cp >= 0xF0 && (t[0] & 0xC0) == 0x80 && (t[1] & 0xC0) == 0x80 && (t[2] & 0xC0) == 0x80) { t += 3; cp = '?'; }
+            iaImeTexto[k++] = (uint16_t)cp;
+        }
+    }
     OrbisImeDialogSetting param;
     memset(&param, 0, sizeof(param));
     param.userId = usuario;
@@ -4975,16 +4989,50 @@ static char chAviso[240] = "";
 static uint64_t chApagarEm = 0;
 static IaConta chRascunho;                    // conta sendo criada (ainda sem chave)
 static int chContaId = -1;                    // conta aberta no nível 2 (-1 = rascunho)
+static bool chDireto = false;                 // aberta direto nos campos de um serviço: a Bolinha sai
 
 void chavesAbrirEm(int categoria) {
     extern MenuLevel menuAtual;
     iaCarregar();
+    chDireto = false;
     chNivel = categoria >= 0 ? 1 : 0; chCat = categoria >= 0 ? categoria : 0;
     chSel[0] = chCat; chSel[1] = 0; chSel[2] = 0;
     chAviso[0] = 0;
     menuAtual = MENU_CHAVES;
 }
 void chavesAbrir() { chavesAbrirEm(-1); }
+
+// Serviço sem chave (Telegram, Dropbox, Google Drive): abre direto os campos dele. A Bolinha volta
+// para onde o usuário estava, não para a lista de serviços.
+static int chServicoIndice(const char* id, int* posNaCategoria) {
+    for (int s = 0, pos = 0; s < N_SERVICOS; s++) {
+        if (strcmp(SERVICOS[s].categoria, "servicos")) continue;
+        if (!strcmp(SERVICOS[s].id, id)) { *posNaCategoria = pos; return s; }
+        pos++;
+    }
+    return -1;
+}
+bool chavesServicoConfigurado(const char* id) {
+    int pos = 0, s = chServicoIndice(id, &pos);
+    if (s < 0) return true;
+    char v[2048];
+    for (int f = 0; SERVICOS[s].campos[f]; f++) {
+        const ChaveDef* d = chaveAchar(SERVICOS[s].campos[f]);
+        if (!d || !strcmp(d->uso, "opcional")) continue;
+        if (!chaveLer(d, v, sizeof(v))) return false;
+        // O token "sl." que vem no pacote expira em horas: sem refresh token o Dropbox não conecta.
+        if (!strcmp(d->id, "dropbox_token") && (strlen(v) < 15 || !strncmp(v, "sl.", 3))) return false;
+    }
+    return true;
+}
+void chavesAbrirServico(const char* id, const char* aviso) {
+    int pos = 0;
+    if (chServicoIndice(id, &pos) < 0) { chavesAbrir(); return; }
+    chavesAbrirEm(2);
+    chItem = pos; chSel[1] = pos; chSel[2] = 0; chNivel = 2;
+    chDireto = true;
+    snprintf(chAviso, sizeof(chAviso), "%s", aviso ? aviso : "Preencha os dados e aperte O para voltar.");
+}
 
 // Itens do nível 1 da categoria atual. Para IA: contas + "Adicionar". Outras: serviços (+ extras + "Adicionar").
 static int chItensNivel1(int* servicos, char extras[][64], int* nExtras) {
@@ -5059,9 +5107,35 @@ bool chavesControles(uint32_t botoes, uint32_t antigos, int32_t usuario) {
     uint32_t novos = botoes & ~antigos;
     int serv[16]; char ex[32][64]; int nex = 0;
     int total = chNivel == 0 ? N_CATEGORIAS : chNivel == 1 ? chItensNivel1(serv, ex, &nex) : chNCampos();
+    bool temConcluir = chNivel == 2 && (chCat == 1 || chCat == 2);   // serviços: última linha "Concluir"
+    if (temConcluir) total++;
+#ifdef HN_ANDROID
+    // Formulário do Telegram: o my.telegram.org já abre ao lado (Direita seleciona, OK usa); fecha ao sair do formulário.
+    {
+        static bool tgNavAberto = false;
+        static uint64_t tgUltimaVez = 0;
+        uint64_t agoraMs = remotoAgoraMs();
+        if (agoraMs - tgUltimaVez > 1000) tgNavAberto = false;   // saiu da tela de chaves e voltou: abre de novo
+        tgUltimaVez = agoraMs;
+        extern void hnNavegadorAbrirLado(const char* url);
+        extern void hnNavegadorFecharLado();
+        extern bool hnNavegadorAbertoLado();
+        bool tgForm = false;
+        if (chNivel == 2 && chCat == 2) {
+            int sv[16]; char exs[32][64]; int nexs = 0;
+            tgForm = chItem < chItensNivel1(sv, exs, &nexs) && !strcmp(SERVICOS[sv[chItem]].id, "telegram");
+        }
+        if (tgForm && !tgNavAberto) {
+            tgNavAberto = true;
+            if (!hnNavegadorAbertoLado()) hnNavegadorAbrirLado("https://my.telegram.org/apps");
+            snprintf(chAviso, sizeof(chAviso), "Direita seleciona o site ao lado, OK usa. Depois Triangulo > Pegar api_id e api_hash.");
+        }
+        else if (!tgForm && tgNavAberto) { tgNavAberto = false; if (hnNavegadorAbertoLado()) hnNavegadorFecharLado(); }
+    }
+#endif
     if (novos & ORBIS_PAD_BUTTON_CIRCLE) {
         chAviso[0] = 0; chApagarEm = 0;
-        if (chNivel == 0) return true;
+        if (chNivel == 0 || chDireto) { chDireto = false; return true; }
         chNivel--;
         return false;
     }
@@ -5113,6 +5187,41 @@ bool chavesControles(uint32_t botoes, uint32_t antigos, int32_t usuario) {
         }
         return false;
     }
+    // Telegram: Triângulo abre o my.telegram.org ao lado (Android), de onde o menu do navegador pega as chaves.
+    if ((novos & ORBIS_PAD_BUTTON_TRIANGLE) && chCat == 2) {
+        int sv[16]; char exs[32][64]; int nexs = 0;
+        if (chItem < chItensNivel1(sv, exs, &nexs) && !strcmp(SERVICOS[sv[chItem]].id, "telegram")) {
+            extern void hnNavegadorAbrirLado(const char* url);
+            hnNavegadorAbrirLado("https://my.telegram.org/apps");
+            snprintf(chAviso, sizeof(chAviso), "Entre no site ao lado; depois Triangulo > Pegar api_id e api_hash.");
+            return false;
+        }
+    }
+    // Concluir: confere se todos os campos do serviço têm valor; no Telegram já abre o Telegram.
+    if (temConcluir && sel == total - 1) {
+        if (!x) return false;
+        int sv[16]; char exs[32][64]; int nexs = 0;
+        if (chItem >= chItensNivel1(sv, exs, &nexs)) return false;
+        const ChaveServico* s = &SERVICOS[sv[chItem]];
+        char v[2048];
+        for (int f = 0; s->campos[f]; f++) {
+            const ChaveDef* d = chaveAchar(s->campos[f]);
+            if (d && !chaveLer(d, v, sizeof(v))) { snprintf(chAviso, sizeof(chAviso), "Falta preencher: %s.", d->nome); return false; }
+        }
+        chAviso[0] = 0;
+        if (!strcmp(s->id, "telegram")) {
+            extern void telegramAbrir();
+            chDireto = false;
+            telegramAbrir();          // troca a tela; o navegador ao lado fecha sozinho
+            extern MenuLevel menuAtual;
+            if (menuAtual != MENU_CHAVES) return false;
+            snprintf(chAviso, sizeof(chAviso), "Chaves salvas, mas o Telegram não iniciou. Veja a mensagem.");
+            return false;
+        }
+        snprintf(msgStatus, sizeof(msgStatus), "%s configurado.", s->nome); msgTimer = 200;
+        chDireto = false;
+        return true;
+    }
     ChaveDef extra;
     const char* id = chCampoDoNivel2(sel, &extra);
     if (!id) return false;
@@ -5136,6 +5245,10 @@ void chavesRenderizar(uint32_t* p) {
     for (int i = 0; i < 1920 * 1080; i++) p[i] = 0xFF101418;
     char titulo[160] = "Chaves de API";
     if (chNivel >= 1) snprintf(titulo, sizeof(titulo), "Chaves de API  >  %s", CATEGORIAS[chCat][1]);
+    if (chNivel == 2 && chCat != 0 && chCat != 3) {
+        int sv[16]; char exs[32][64]; int nexs = 0;
+        if (chItem < chItensNivel1(sv, exs, &nexs)) snprintf(titulo, sizeof(titulo), "Chaves de API  >  %s  >  %s", CATEGORIAS[chCat][1], SERVICOS[sv[chItem]].nome);
+    }
     desenharTexto(p, titulo, 40, 60, 40, 0xFFFFFFFF);
     int serv[16]; char ex[32][64]; int nex = 0;
     char linhas[24][200]; char dir[24][64]; int n = 0;
@@ -5191,6 +5304,11 @@ void chavesRenderizar(uint32_t* p) {
             snprintf(linhas[n], 200, "%s%s%s%s", d->nome, d->uso[0] ? " (" : "", d->uso, d->uso[0] ? ")" : "");
             snprintf(dir[n++], 64, tem ? "...%s" : "vazia", fim);
         }
+        if (chCat == 1 || chCat == 2) {
+            int sv[16]; char exs[32][64]; int nexs = 0;
+            bool tg = chItem < chItensNivel1(sv, exs, &nexs) && !strcmp(SERVICOS[sv[chItem]].id, "telegram");
+            snprintf(linhas[n], 200, tg ? "Concluir e entrar no Telegram" : "Concluir"); dir[n++][0] = 0;
+        }
     }
     int sel = chSel[chNivel];
     for (int i = 0; i < n; i++) {
@@ -5204,7 +5322,12 @@ void chavesRenderizar(uint32_t* p) {
     const char* ajuda[8] = { NULL };
     if (chNivel == 0) { ajuda[0] = "Escolha a categoria."; ajuda[1] = "Na IA dá para ter várias contas"; ajuda[2] = "do mesmo provedor (trabalho, lazer)"; ajuda[3] = "e escolher qual usar."; }
     else if (chCat == 0 && chNivel == 2) { ajuda[0] = "Esquerda/Direita: provedor e modelo."; ajuda[1] = "X: digita nome, modelo ou chave."; ajuda[2] = "Chaves grátis:"; ajuda[3] = "aistudio.google.com (Gemini)"; ajuda[4] = "console.groq.com (Groq)"; ajuda[5] = "platform.openai.com (ChatGPT)"; }
-    else if (chNivel == 2) { ajuda[0] = "X digita a chave."; ajuda[1] = "Quadrado duas vezes apaga."; }
+    else if (chNivel == 2) {
+        ajuda[0] = "X digita a chave."; ajuda[1] = "Quadrado duas vezes apaga.";
+#ifdef HN_ANDROID
+        if (chCat == 2) { ajuda[2] = "Telegram: o site abre ao lado."; ajuda[3] = "Direita seleciona, OK usa."; ajuda[4] = "Triangulo > Pegar api_id e api_hash."; }
+#endif
+    }
     else { ajuda[0] = "X abre."; ajuda[1] = "Pelo celular é mais fácil:"; ajuda[2] = "aba Chaves da página do controle,"; ajuda[3] = "que também importa do PC."; }
     for (int i = 0; ajuda[i]; i++) desenharTexto(p, ajuda[i], 24, 1370, 160 + i * 40, 0xFFB8C2CC);
     desenharTexto(p, chAviso[0] ? chAviso : "X abre / edita   Quadrado (2x) apaga   O volta", 24, 60, 1010, chAviso[0] ? 0xFFFFE08A : 0xFF8A96A3);
@@ -5660,17 +5783,23 @@ static void telaRet(uint32_t* p, int x, int y, int w, int h, uint32_t cor) {
 
 // QR em qualquer tela (Informações: link de doação).
 void remotoDesenharQrTexto(uint32_t* p, const char* texto, int x, int y, int modulo) {
+    extern int hnQuadroW, hnQuadroH;   // quadro atual (o celular em pé usa outro tamanho)
     static uint8_t mod[QR_MAX_LADO * QR_MAX_LADO];
     int lado = qrGerar(texto, mod);
     if (!lado) return;
     int borda = 4 * modulo, total = lado * modulo + 2 * borda;
     for (int yy = 0; yy < total; yy++) for (int xx = 0; xx < total; xx++) {
         int px = x + xx, py = y + yy;
-        if (px < 0 || py < 0 || px >= 1920 || py >= 1080) continue;
+        if (px < 0 || py < 0 || px >= hnQuadroW || py >= hnQuadroH) continue;
         int mx = (xx - borda) / modulo, my = (yy - borda) / modulo;
         bool preto = xx >= borda && yy >= borda && mx < lado && my < lado && mod[my * lado + mx];
-        p[py * 1920 + px] = preto ? 0xFF000000 : 0xFFFFFFFF;
+        p[py * hnQuadroW + px] = preto ? 0xFF000000 : 0xFFFFFFFF;
     }
+}
+// Lado do QR em módulos, sem a borda (0 se o texto não cabe).
+int remotoQrLado(const char* texto) {
+    static uint8_t mod[QR_MAX_LADO * QR_MAX_LADO];
+    return qrGerar(texto, mod);
 }
 
 // =========================================================================
@@ -5708,6 +5837,10 @@ static int tempoTotal = 0, tempoSel = 0, tempoImeModo = 0, tempoDiaSel = 0, temp
 static volatile bool tempoBaixando = false;
 static char tempoAviso[160] = "";
 static bool tempoConfirmarApagar = false;
+// Foco da tela principal: 0 cidades, 1 horas, 2 dias. No gráfico: 0 gráfico, 1 horas, 2 dias.
+// tempoHoraSel é a hora escolhida no dia (0 a 23); -1 = a hora atual (hoje) ou 0 (outros dias).
+static int tempoFoco = 0, tempoDetFoco = 0, tempoHoraSel = -1;
+#define TEMPO_HORAS_DETALHE 12
 
 #define TEMPO_GRAF_PONTOS 400
 struct TempoGrafico {
@@ -6098,14 +6231,48 @@ static int tempoHoraAtualIndice(const TempoDados* d) {
         if (d->hora[i][0] == d->horaAtual[0] && d->hora[i][1] == d->horaAtual[1]) return i;
     return -1;
 }
-static int tempoHoraInicioAtual(void) {
+// Quantas horas o dia escolhido tem (24, menos no último dia baixado).
+static int tempoHorasDoDia(const TempoDados* d, int dia) {
+    int n = d->horaTotal - dia * 24;
+    return n < 0 ? 0 : n > 24 ? 24 : n;
+}
+static int tempoDiaValido(const TempoDados* d) {
+    int dia = tempoDiaSel < 0 ? 0 : tempoDiaSel;
+    if (d->dias > 0 && dia >= d->dias) dia = d->dias - 1;
+    return dia;
+}
+static int tempoHoraCursor(const TempoDados* d) {
+    int dia = tempoDiaValido(d), n = tempoHorasDoDia(d, dia);
+    int h = tempoHoraSel;
+    if (h < 0) h = (dia == 0 && d->horaAtual[0]) ? atoi(d->horaAtual) : 0;
+    if (h >= n) h = n - 1;
+    return h < 0 ? 0 : h;
+}
+static void tempoHoraMover(int passo) {
     TempoDados* d = &tempoDados[tempoSel];
-    if (tempoDiaSel != 0 || !d->ok || !d->horaAtual[0]) return 0;
-    int h = atoi(d->horaAtual);
-    int maximo = 24 - TEMPO_HORAS_VISIVEIS;
-    if (h < 0) h = 0;
-    if (h > maximo) h = maximo;
-    return h;
+    int n = tempoHorasDoDia(d, tempoDiaValido(d));
+    if (n <= 0) return;
+    int h = tempoHoraCursor(d) + passo;
+    tempoHoraSel = h < 0 ? 0 : h >= n ? n - 1 : h;
+}
+// Primeira hora visível: a janela de "visiveis" horas anda junto com o cursor.
+static int tempoJanelaHoras(const TempoDados* d, int visiveis) {
+    int n = tempoHorasDoDia(d, tempoDiaValido(d)), cur = tempoHoraCursor(d);
+    int ini = tempoHoraOff;
+    if (ini < 0) ini = cur - 2;
+    if (cur < ini) ini = cur;
+    if (cur >= ini + visiveis) ini = cur - visiveis + 1;
+    if (ini > n - visiveis) ini = n - visiveis;
+    if (ini < 0) ini = 0;
+    tempoHoraOff = ini;
+    return ini;
+}
+static void tempoDiaMover(int passo) {
+    TempoDados* d = &tempoDados[tempoSel];
+    int dias = d->ok && d->dias > 0 ? d->dias : 7;
+    if (dias > 7) dias = 7;
+    tempoDiaSel = (tempoDiaSel + passo + dias) % dias;
+    tempoHoraOff = -1; tempoHoraSel = -1;
 }
 static void* tempoThread(void* arg) {
     int i = (int)(intptr_t)arg;
@@ -6256,6 +6423,9 @@ void tempoAbrir() {
     if (tempoSel >= tempoTotal) tempoSel = 0;
     tempoDiaSel = 0;
     tempoHoraOff = -1;
+    tempoHoraSel = -1;
+    tempoFoco = 0;
+    tempoDetFoco = 0;
     tempoConfirmarApagar = false;
     tempoDetalhe = false;
     tempoCalAberto = false;
@@ -6293,17 +6463,22 @@ bool tempoControles(uint32_t botoes, uint32_t antigos, int32_t usuario) {
     }
     if (n & ORBIS_PAD_BUTTON_CIRCLE) {
         if (tempoDetalhe) { tempoDetalhe = false; tempoAviso[0] = 0; return false; }
+        if (tempoFoco != 0) { tempoFoco = 0; return false; }
         return true;
     }
     if (tempoDetalhe) {
-        if (n & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN)) {
-            tempoDetalheOff += (n & ORBIS_PAD_BUTTON_DOWN) ? 1 : -1;
-            if (tempoDetalheOff < 0) tempoDetalheOff = 0;
-            if (tempoDetalheOff > 3) tempoDetalheOff = 3;
-        }
+        // Baixo: gráfico > horas > dias. Cima volta. Esq/Dir mexe no que está em foco.
+        if (n & ORBIS_PAD_BUTTON_DOWN) { if (tempoDetFoco < 2) tempoDetFoco++; }
+        if (n & ORBIS_PAD_BUTTON_UP) { if (tempoDetFoco > 0) tempoDetFoco--; }
+        tempoDetalheOff = tempoDetFoco == 2 ? 3 : 0;
         if (n & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) {
-            int total = (int)(sizeof(tempoGrafParametros) / sizeof(tempoGrafParametros[0]));
-            tempoGraf.parametro = (tempoGraf.parametro + ((n & ORBIS_PAD_BUTTON_RIGHT) ? 1 : total - 1)) % total;
+            int passo = (n & ORBIS_PAD_BUTTON_RIGHT) ? 1 : -1;
+            if (tempoDetFoco == 1) tempoHoraMover(passo);
+            else if (tempoDetFoco == 2) tempoDiaMover(passo);
+            else {
+                int total = (int)(sizeof(tempoGrafParametros) / sizeof(tempoGrafParametros[0]));
+                tempoGraf.parametro = (tempoGraf.parametro + (passo > 0 ? 1 : total - 1)) % total;
+            }
         }
         if (n & (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_R1)) {
             int p = tempoGraf.periodo + ((n & ORBIS_PAD_BUTTON_R1) ? 1 : -1);
@@ -6313,12 +6488,7 @@ bool tempoControles(uint32_t botoes, uint32_t antigos, int32_t usuario) {
             if (p == 3) tempoCalAbrir(0);
             else { tempoGrafInicio = 0; tempoGrafFim = 0; tempoGrafAtualizar(); }
         }
-        if (n & (ORBIS_PAD_BUTTON_L2 | ORBIS_PAD_BUTTON_R2)) {
-            if (tempoHoraOff < 0) tempoHoraOff = tempoHoraInicioAtual();
-            tempoHoraOff += (n & ORBIS_PAD_BUTTON_R2) ? 2 : -2;
-            if (tempoHoraOff < 0) tempoHoraOff = 0;
-            if (tempoHoraOff > 24 - TEMPO_HORAS_VISIVEIS) tempoHoraOff = 24 - TEMPO_HORAS_VISIVEIS;
-        }
+        if (n & (ORBIS_PAD_BUTTON_L2 | ORBIS_PAD_BUTTON_R2)) tempoHoraMover((n & ORBIS_PAD_BUTTON_R2) ? 1 : -1);
         if (n & ORBIS_PAD_BUTTON_CROSS) {
             if (tempoGraf.periodo == 3) tempoCalAbrir(0);
             else tempoGrafAtualizar();
@@ -6327,32 +6497,40 @@ bool tempoControles(uint32_t botoes, uint32_t antigos, int32_t usuario) {
         if (n & ORBIS_PAD_BUTTON_TRIANGLE) { tempoDetalheOff = 0; snprintf(tempoAviso, sizeof(tempoAviso), "Grafico: %s / %s", tempoGrafPeriodoNome(tempoGraf.periodo), tempoGrafParametros[tempoGraf.parametro]); }
         return false;
     }
+    // Foco nas horas ou nos dias: Esq/Dir anda, Baixo desce (horas > dias), Cima sobe (dias > horas > cidades).
+    if (tempoFoco != 0) {
+        int passo = (n & ORBIS_PAD_BUTTON_RIGHT) ? 1 : (n & ORBIS_PAD_BUTTON_LEFT) ? -1 : 0;
+        if (tempoFoco == 1) {
+            if (passo < 0 && tempoHoraCursor(&tempoDados[tempoSel]) == 0) tempoFoco = 0;
+            else if (passo) tempoHoraMover(passo);
+            if (n & ORBIS_PAD_BUTTON_DOWN) tempoFoco = 2;
+            if (n & ORBIS_PAD_BUTTON_UP) tempoFoco = 0;
+        }
+        else {
+            if (passo < 0 && tempoDiaSel == 0) tempoFoco = 0;
+            else if (passo) tempoDiaMover(passo);
+            if (n & ORBIS_PAD_BUTTON_UP) tempoFoco = 1;
+        }
+        n &= ~(ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT);
+    }
+    else if (n & ORBIS_PAD_BUTTON_RIGHT) { tempoFoco = 1; n &= ~ORBIS_PAD_BUTTON_RIGHT; }
     if (n & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN)) {
         tempoSel = (tempoSel + ((n & ORBIS_PAD_BUTTON_UP) ? tempoTotal - 1 : 1)) % tempoTotal;
         tempoDiaSel = 0;
+        tempoHoraSel = -1;
         tempoHoraOff = -1;
         tempoConfirmarApagar = false;
         tempoAviso[0] = 0;
         if (!tempoDados[tempoSel].ok || remotoAgoraMs() - tempoDados[tempoSel].quando > 600000) tempoAtualizar(tempoSel);
     }
-    if (n & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) {
-        TempoDados* d = &tempoDados[tempoSel];
-        int dias = d->ok && d->dias > 0 ? d->dias : 7;
-        if (dias > 7) dias = 7;
-        tempoDiaSel = (tempoDiaSel + ((n & ORBIS_PAD_BUTTON_RIGHT) ? 1 : dias - 1)) % dias;
-        tempoHoraOff = -1;
-        tempoConfirmarApagar = false;
-    }
     if (n & (ORBIS_PAD_BUTTON_L2 | ORBIS_PAD_BUTTON_R2)) {
-        if (tempoHoraOff < 0) tempoHoraOff = tempoHoraInicioAtual();
-        tempoHoraOff += (n & ORBIS_PAD_BUTTON_R2) ? 2 : -2;
-        if (tempoHoraOff < 0) tempoHoraOff = 0;
-        if (tempoHoraOff > 24 - TEMPO_HORAS_VISIVEIS) tempoHoraOff = 24 - TEMPO_HORAS_VISIVEIS;
+        tempoHoraMover((n & ORBIS_PAD_BUTTON_R2) ? 1 : -1);
         tempoConfirmarApagar = false;
     }
     if (n & ORBIS_PAD_BUTTON_CROSS) {
         tempoDetalhe = true;
         tempoDetalheOff = 0;
+        tempoDetFoco = 0;
         tempoCalAberto = false;
         tempoConfirmarApagar = false;
         tempoGrafInicio = 0;
@@ -6383,6 +6561,7 @@ bool tempoControles(uint32_t botoes, uint32_t antigos, int32_t usuario) {
             tempoDados[j] = dados;
             tempoSel = j;
             tempoDiaSel = 0;
+            tempoHoraSel = -1;
             tempoHoraOff = -1;
             tempoConfirmarApagar = false;
             tempoSalvar();
@@ -6597,13 +6776,13 @@ void tempoRenderizar(uint32_t* p) {
     desenharTexto(p, "Previsão do tempo", 42, 60, 34, 0xFFFFFFFF);
     desenharTexto(p, "Open-Meteo - previsão por hora, 7 dias, vento, qualidade do ar e lua", 19, 60, 88, 0xFF8FA6BF);
     telaRet(p, 40, 128, 560, 836, 0xFF102136);
-    desenharTexto(p, "CIDADES", 22, 62, 144, 0xFF9FB5CB);
+    desenharTexto(p, "CIDADES", 22, 62, 144, tempoFoco == 0 ? 0xFFFFE08A : 0xFF9FB5CB);
     if (tempoSel < tempoListaOff) tempoListaOff = tempoSel;
     if (tempoSel >= tempoListaOff + TEMPO_CIDADES_VISIVEIS) tempoListaOff = tempoSel - TEMPO_CIDADES_VISIVEIS + 1;
     if (tempoListaOff < 0) tempoListaOff = 0;
     for (int i = tempoListaOff; i < tempoTotal && i < tempoListaOff + TEMPO_CIDADES_VISIVEIS; i++) {
         int y = 194 + (i - tempoListaOff) * 47;
-        if (i == tempoSel) telaRet(p, 52, y - 7, 536, 43, 0xFF24456B);
+        if (i == tempoSel) telaRet(p, 52, y - 7, 536, 43, tempoFoco == 0 ? 0xFF2F6AA8 : 0xFF24456B);
         desenharTexto(p, tempoCidades[i].nome, 24, 70, y, i == tempoSel ? 0xFFFFFFFF : 0xFFC0CCD8);
     }
     desenharTexto(p, "L1/R1 muda a ordem", 18, 62, 930, 0xFF7E94AE);
@@ -6689,19 +6868,20 @@ void tempoRenderizar(uint32_t* p) {
     snprintf(t, sizeof(t), "%d%% iluminada", (int)(iluminacao + 0.5));
     desenharTexto(p, t, 16, x0 + 972, y2 + 77, 0xFF9FB5CB);
 
-    desenharTexto(p, "POR HORA", 22, x0, 570, 0xFFFFFFFF);
+    desenharTexto(p, "POR HORA", 22, x0, 570, tempoFoco == 1 ? 0xFFFFE08A : 0xFFFFFFFF);
     char horaRotulo[64];
     tempoRotuloDia(dia, d->dias > 0 ? d->data[dia] : "", horaRotulo, sizeof(horaRotulo));
     desenharTexto(p, horaRotulo, 18, x0 + 130, 575, 0xFF9FB5CB);
-    desenharTexto(p, "L2/R2 percorre as horas", 16, x0 + 960, 576, 0xFF7E94AE);
     int base = dia * 24;
-    int inicio = tempoHoraOff;
-    if (inicio < 0) inicio = tempoHoraInicioAtual();
-    int disponiveis = d->horaTotal - base;
-    if (disponiveis > 24) disponiveis = 24;
-    if (disponiveis < 0) disponiveis = 0;
-    if (inicio >= disponiveis) inicio = disponiveis > 0 ? disponiveis - 1 : 0;
-    if (inicio < 0) inicio = 0;
+    int disponiveis = tempoHorasDoDia(d, dia);
+    int inicio = tempoJanelaHoras(d, TEMPO_HORAS_VISIVEIS);
+    int cursorHora = tempoHoraCursor(d);
+    if (disponiveis > 0) {
+        int fimJanela = inicio + TEMPO_HORAS_VISIVEIS; if (fimJanela > disponiveis) fimJanela = disponiveis;
+        snprintf(t, sizeof(t), "%s a %s  (%d de %d horas)", d->hora[base + inicio], d->hora[base + fimJanela - 1], fimJanela - inicio, disponiveis);
+        desenharTexto(p, t, 16, x0 + 330, 576, 0xFF9FB5CB);
+    }
+    desenharTexto(p, tempoFoco == 1 ? "Esq/Dir anda nas 24 horas   Baixo: dias" : "Direita: navegar nas horas", 16, x0 + 860, 576, tempoFoco == 1 ? 0xFFFFE08A : 0xFF7E94AE);
     int atual = tempoHoraAtualIndice(d);
     int yh = 602, lh = 205;
     for (int j = 0; j < TEMPO_HORAS_VISIVEIS; j++) {
@@ -6709,7 +6889,9 @@ void tempoRenderizar(uint32_t* p) {
         if (inicio + j >= disponiveis || hi >= d->horaTotal) break;
         int x = x0 + j * 124;
         bool agora = dia == 0 && hi == atual;
-        telaRet(p, x, yh, 112, lh, agora ? 0xFF24456B : 0xFF13243A);
+        bool cursor = tempoFoco == 1 && inicio + j == cursorHora;
+        telaRet(p, x, yh, 112, lh, cursor ? 0xFF2F6AA8 : agora ? 0xFF24456B : 0xFF13243A);
+        if (cursor) { telaRet(p, x, yh, 112, 3, 0xFFFFE08A); telaRet(p, x, yh + lh - 3, 112, 3, 0xFFFFE08A); }
         desenharTexto(p, d->hora[hi], 18, x + 10, yh + 8, agora ? 0xFFFFFFFF : 0xFF9FB5CB);
         tempoIcone(p, x + 56, yh + 48, 16, d->hCod[hi], tempoCor(d->hCod[hi]));
         snprintf(t, sizeof(t), "%.0f°", d->hTemp[hi]);
@@ -6727,13 +6909,14 @@ void tempoRenderizar(uint32_t* p) {
         desenharTexto(p, t, 14, x + 10, yh + 185, 0xFF9FB5CB);
     }
 
-    desenharTexto(p, "7 DIAS", 22, x0, 824, 0xFFFFFFFF);
-    desenharTexto(p, "Esq/Dir escolhe o dia", 16, x0 + 880, 830, 0xFF7E94AE);
+    desenharTexto(p, "7 DIAS", 22, x0, 824, tempoFoco == 2 ? 0xFFFFE08A : 0xFFFFFFFF);
+    desenharTexto(p, tempoFoco == 2 ? "Esq/Dir escolhe o dia   Cima: horas" : "Baixo (nas horas): navegar nos dias", 16, x0 + 820, 830, tempoFoco == 2 ? 0xFFFFE08A : 0xFF7E94AE);
     int yd = 850, ld = 130;
     for (int k = 0; k < d->dias; k++) {
         int x = x0 + k * 172;
         bool escolhido = k == dia;
-        telaRet(p, x, yd, 156, ld, escolhido ? 0xFF24456B : 0xFF13243A);
+        telaRet(p, x, yd, 156, ld, escolhido ? (tempoFoco == 2 ? 0xFF2F6AA8 : 0xFF24456B) : 0xFF13243A);
+        if (escolhido && tempoFoco == 2) { telaRet(p, x, yd, 156, 3, 0xFFFFE08A); telaRet(p, x, yd + ld - 3, 156, 3, 0xFFFFE08A); }
         tempoRotuloDia(k, d->data[k], t, sizeof(t));
         desenharTexto(p, t, 17, x + 9, yd + 9, escolhido ? 0xFFFFFFFF : 0xFFC0CCD8);
         tempoIcone(p, x + 128, yd + 36, 13, d->cod[k], tempoCor(d->cod[k]));
@@ -6750,7 +6933,7 @@ void tempoRenderizar(uint32_t* p) {
         snprintf(t, sizeof(t), "%s", tempoDirNome(d->dirDia[k]));
         desenharTexto(p, t, 14, x + 9, yd + 106, 0xFF7E94AE);
     }
-    desenharTexto(p, "Cima/Baixo cidade   Esq/Dir dia   L2/R2 hora   L1/R1 reordena cidade   X entra na cidade   Quadrado adiciona   Triângulo remove   O volta", 17, 60, 1035, 0xFF8FA6BF);
+    desenharTexto(p, "Cima/Baixo cidade   Direita horas > Baixo dias   L2/R2 hora   L1/R1 reordena   X gráfico   Quadrado adiciona   Triângulo remove   O volta", 17, 60, 1035, 0xFF8FA6BF);
 }
 
 void tempoRenderizarDetalhe(uint32_t* p) {
@@ -6800,7 +6983,7 @@ void tempoRenderizarDetalhe(uint32_t* p) {
     }
     char paramTitulo[128];
     snprintf(paramTitulo, sizeof(paramTitulo), "PARAMETRO: %s   (%d/%d)", tempoGrafParametros[tempoGraf.parametro], tempoGraf.parametro + 1, (int)(sizeof(tempoGrafParametros) / sizeof(tempoGrafParametros[0])));
-    desenharTexto(p, paramTitulo, 23, 660, 180, 0xFFFFFFFF);
+    desenharTexto(p, paramTitulo, 23, 660, 180, tempoDetFoco == 0 ? 0xFFFFE08A : 0xFFFFFFFF);
     char intervalo[96];
     char di[24], df[24];
     tempoDataTexto(tempoGrafInicio > 0 ? tempoGrafInicio : time(NULL) - 30LL * 86400, di, sizeof(di));
@@ -6813,27 +6996,26 @@ void tempoRenderizarDetalhe(uint32_t* p) {
     int base = 700 - tempoDetalheOff * 70;
     int yh = base;
     if (yh + 60 >= 700 && yh <= 985) {
-        desenharTexto(p, "POR HORA", 23, 660, yh, 0xFFFFFFFF);
-        desenharTexto(p, "L2/R2 percorre as horas", 17, 1450, yh + 4, 0xFF7E94AE);
+        desenharTexto(p, "POR HORA", 23, 660, yh, tempoDetFoco == 1 ? 0xFFFFE08A : 0xFFFFFFFF);
+        desenharTexto(p, tempoDetFoco == 1 ? "Esq/Dir anda nas 24 horas   Baixo: dias" : "Baixo: navegar nas horas", 17, 1380, yh + 4, tempoDetFoco == 1 ? 0xFFFFE08A : 0xFF7E94AE);
     }
     if (d->ok) {
         int dia = tempoDiaSel;
         if (dia < 0) dia = 0;
         if (d->dias > 0 && dia >= d->dias) dia = d->dias - 1;
         int b = dia * 24;
-        int ini = tempoHoraOff < 0 ? tempoHoraInicioAtual() : tempoHoraOff;
-        int disponiveis = d->horaTotal - b;
-        if (disponiveis > 24) disponiveis = 24;
-        if (disponiveis < 0) disponiveis = 0;
-        if (ini >= disponiveis) ini = disponiveis > 0 ? disponiveis - 1 : 0;
-        if (ini < 0) ini = 0;
-        for (int j = 0; j < TEMPO_HORAS_VISIVEIS; j++) {
+        int disponiveis = tempoHorasDoDia(d, dia);
+        int ini = tempoJanelaHoras(d, TEMPO_HORAS_DETALHE);
+        int cursorHora = tempoHoraCursor(d);
+        for (int j = 0; j < TEMPO_HORAS_DETALHE; j++) {
             int hi = b + ini + j;
             if (ini + j >= disponiveis || hi >= d->horaTotal) break;
             int yy = yh + 40 + (j / 6) * 150;
             if (yy + 140 < 700 || yy > 985) continue;
             int x = 660 + (j % 6) * 202;
-            telaRet(p, x, yy, 190, 140, 0xFF13243A);
+            bool cursor = tempoDetFoco == 1 && ini + j == cursorHora;
+            telaRet(p, x, yy, 190, 140, cursor ? 0xFF2F6AA8 : 0xFF13243A);
+            if (cursor) { telaRet(p, x, yy, 190, 3, 0xFFFFE08A); telaRet(p, x, yy + 137, 190, 3, 0xFFFFE08A); }
             char t[64];
             snprintf(t, sizeof(t), "%s %.0f°", d->hora[hi], d->hTemp[hi]);
             desenharTexto(p, t, 21, x + 12, yy + 10, tempoCor(d->hCod[hi]));
@@ -6847,13 +7029,15 @@ void tempoRenderizarDetalhe(uint32_t* p) {
         }
     }
     int yd = base + 340;
-    if (yd + 60 >= 700 && yd <= 985) desenharTexto(p, "7 DIAS", 23, 660, yd, 0xFFFFFFFF);
+    if (yd + 60 >= 700 && yd <= 985) desenharTexto(p, "7 DIAS", 23, 660, yd, tempoDetFoco == 2 ? 0xFFFFE08A : 0xFFFFFFFF);
     if (d->ok && d->dias > 0) {
         for (int k = 0; k < d->dias; k++) {
-            int yy = yd + 40 + (k / 6) * 110;
+            // Os 7 dias numa linha só (em duas, o sétimo caía em cima do rodapé).
+            int yy = yd + 40;
             if (yy + 100 < 700 || yy > 985) continue;
-            int x = 660 + (k % 6) * 202;
-            telaRet(p, x, yy, 190, 100, k == tempoDiaSel ? 0xFF24456B : 0xFF13243A);
+            int x = 660 + k * 174;
+            telaRet(p, x, yy, 166, 100, k == tempoDiaSel ? (tempoDetFoco == 2 ? 0xFF2F6AA8 : 0xFF24456B) : 0xFF13243A);
+            if (k == tempoDiaSel && tempoDetFoco == 2) { telaRet(p, x, yy, 166, 3, 0xFFFFE08A); telaRet(p, x, yy + 97, 166, 3, 0xFFFFE08A); }
             char t[96];
             tempoRotuloDia(k, d->data[k], t, sizeof(t));
             desenharTexto(p, t, 16, x + 10, yy + 8, 0xFF9FB5CB);
@@ -6863,7 +7047,7 @@ void tempoRenderizarDetalhe(uint32_t* p) {
             desenharTexto(p, t, 14, x + 10, yy + 74, 0xFF4FC3F7);
         }
     }
-    if (!tempoCalAberto) desenharTexto(p, "Cima/Baixo rola   Esq/Dir parametro   L1/R1 periodo   X atualiza/calendario   Quadrado atualiza cidade   O volta", 17, 60, 1035, 0xFF8FA6BF);
+    if (!tempoCalAberto) desenharTexto(p, "Baixo: gráfico > horas > dias   Esq/Dir muda o que está em amarelo   L1/R1 periodo   X atualiza/calendario   Quadrado atualiza   O volta", 17, 60, 1035, 0xFF8FA6BF);
 }
 
 // =========================================================================
@@ -6966,10 +7150,69 @@ static void* gdThreadBaixar(void*) {
     return NULL;
 }
 
+// Gravador (Ferramentas) > Enviar para > Google Drive: sobe o arquivo para a raiz do Meu Drive
+// (upload multipart: metadados com o nome + o conteúdo). Até 64 MB, que cobre 30 min de gravação.
+extern char hnEnvioAviso[220];
+static char gdEnvioCaminho[400];
+static volatile bool gdEnviando = false;
+static void* gdThreadEnviar(void*) {
+    const char* nome = strrchr(gdEnvioCaminho, '/'); nome = nome ? nome + 1 : gdEnvioCaminho;
+    if (!gdPegarToken()) { snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Google Drive: %.170s", gdAviso); gdEnviando = false; return NULL; }
+    FILE* f = fopen(gdEnvioCaminho, "rb");
+    long tam = -1;
+    if (f) { fseek(f, 0, SEEK_END); tam = ftell(f); fseek(f, 0, SEEK_SET); }
+    if (!f || tam < 0 || tam > 64L * 1024 * 1024) {
+        snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), f ? "Google Drive: arquivo grande demais (limite 64 MB)." : "Google Drive: nao abri o arquivo.");
+        if (f) fclose(f);
+        gdEnviando = false; return NULL;
+    }
+    const char* limite = "hyperneiva_envio_7f3a";
+    char cabeca[600], nomeJson[200];
+    size_t k = 0;
+    for (const char* c = nome; *c && k + 2 < sizeof(nomeJson); c++) { if (*c == '"' || *c == '\\') nomeJson[k++] = '\\'; nomeJson[k++] = *c; }
+    nomeJson[k] = 0;
+    const char* tipo = strstr(nome, ".wav") ? "audio/wav" : "application/octet-stream";
+    int nc = snprintf(cabeca, sizeof(cabeca), "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{\"name\":\"%s\"}\r\n--%s\r\nContent-Type: %s\r\n\r\n", limite, nomeJson, limite, tipo);
+    char rodape[80];
+    int nr = snprintf(rodape, sizeof(rodape), "\r\n--%s--\r\n", limite);
+    size_t total = (size_t)nc + (size_t)tam + (size_t)nr;
+    char* corpo = (char*)malloc(total);
+    if (!corpo) { fclose(f); snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Google Drive: sem memoria."); gdEnviando = false; return NULL; }
+    memcpy(corpo, cabeca, nc);
+    size_t lidos = fread(corpo + nc, 1, (size_t)tam, f);
+    fclose(f);
+    memcpy(corpo + nc + lidos, rodape, nr);
+    total = (size_t)nc + lidos + (size_t)nr;
+    char cab[2300]; snprintf(cab, sizeof(cab), "Authorization: Bearer %s", gdToken);
+    char tipoCorpo[120]; snprintf(tipoCorpo, sizeof(tipoCorpo), "multipart/related; boundary=%s", limite);
+    snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Google Drive: enviando %.60s (%.1f MB)...", nome, lidos / 1048576.0);
+    char* r = NULL; size_t tr = 0;
+    int st = iaHttpPost("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id%2Cname", cab, tipoCorpo, corpo, total, &r, &tr);
+    free(corpo);
+    if (st == 200 && r && strstr(r, "\"id\"")) snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Google Drive: %.60s enviado para o Meu Drive.", nome);
+    else {
+        char msg[120] = ""; if (r) jsonCampo(r, r + tr, "message", msg, sizeof(msg));
+        snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Google Drive recusou o envio (HTTP %d) %.110s", st, msg);
+    }
+    remotoLog("GDRIVE ENVIO %s HTTP %d", nome, st);
+    free(r);
+    gdEnviando = false;
+    return NULL;
+}
+void gdriveEnviarArquivo(const char* caminho) {
+    if (gdEnviando) { snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Google Drive: espere o envio atual terminar."); return; }
+    if (!chavesServicoConfigurado("gdrive")) { snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Google Drive sem credenciais: preencha em Extra > Chaves de API > Servicos > Google Drive."); return; }
+    snprintf(gdEnvioCaminho, sizeof(gdEnvioCaminho), "%s", caminho);
+    gdEnviando = true;
+    snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Google Drive: conectando...");
+    if (!remotoCriarThread(gdThreadEnviar, NULL)) { gdEnviando = false; snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Google Drive: nao consegui iniciar o envio."); }
+}
+
 void gdriveAbrir() {
     extern MenuLevel menuAtual;
     if (!gdItens) gdItens = (GdItem*)malloc(sizeof(GdItem) * GD_MAX);
     if (!gdItens) return;
+    if (!chavesServicoConfigurado("gdrive")) { chavesAbrirServico("gdrive", "Google Drive: preencha Client ID, Client secret e Refresh token (passo a passo nas Conquistas, BAIXAR)."); return; }
     menuAtual = MENU_GDRIVE;
     gdNivel = 0; gdAviso[0] = 0;
     conquistaGanhar("gdrive");
@@ -7375,6 +7618,11 @@ static void edPlatCriarPasta(const char* caminho) { mkdir(caminho, 0777); }
 // =========================================================================
 #include "stremio.h"
 
+// =========================================================================
+// SSH e SFTP (ssh_ps4.h): explorador SFTP do FTP e terminal SSH, como no Hyper Neiva de PC
+// =========================================================================
+#include "ssh_ps4.h"
+
 // ---- Thread principal: abre o que chegou do celular ----
 void remotoAtender() {
     if (!remotoLigado) return;
@@ -7508,3 +7756,8 @@ static void remotoAtenderDlna() {
     else if (comando == 4) { if (videoRodando) pularParaTempo(alvo); }
 }
 #endif
+
+// =========================================================================
+// CONTROLES, APPS, NAVEGADOR AO LADO E ATUALIZAÇÃO (controles_tela.h)
+// =========================================================================
+#include "controles_tela.h"

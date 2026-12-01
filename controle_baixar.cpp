@@ -131,7 +131,11 @@ void acaoCross_Baixar(int32_t uId, OrbisImeDialogSetting* imeSetting, uint16_t* 
         if (!emSubmenuLojas && !emSubmenuDropbox && !emSubmenuFTP) {
             if (sel == 0) preencherMenuRepositorios();
             else if (sel == 1) { menuAtual = MENU_BAIXAR_LINK_DIRETO; acaoCross_Notepad(uId, imeSetting, imeTitle, ""); }
-            else if (sel == 2) { preencherMenuDropbox(); }
+            else if (sel == 2) {
+                extern bool chavesServicoConfigurado(const char*); extern void chavesAbrirServico(const char*, const char*);
+                if (chavesServicoConfigurado("dropbox")) preencherMenuDropbox();
+                else chavesAbrirServico("dropbox", "Dropbox: preencha o Refresh token (App key e App secret se o app for seu).");
+            }
             else if (sel == 3) { preencherMenuLojas(); }
             else if (sel == 4) { preencherMenuFTP(); }
             else if (sel == 5) { extern void abrirMenuGithub(); abrirMenuGithub(); }
@@ -172,6 +176,8 @@ void acaoCross_Baixar(int32_t uId, OrbisImeDialogSetting* imeSetting, uint16_t* 
                 listaServidoresFTP[servidorAtualFTPIndex].port = 21;
                 strcpy(listaServidoresFTP[servidorAtualFTPIndex].user, "anonymous");
                 strcpy(listaServidoresFTP[servidorAtualFTPIndex].pass, "");
+                listaServidoresFTP[servidorAtualFTPIndex].tipo = FTP_TIPO_FTP;
+                listaServidoresFTP[servidorAtualFTPIndex].chave[0] = '\0';
                 totalServidoresFTP++;
                 preencherMenuEditarServidor(servidorAtualFTPIndex);
             }
@@ -183,13 +189,31 @@ void acaoCross_Baixar(int32_t uId, OrbisImeDialogSetting* imeSetting, uint16_t* 
         }
         else {
             servidorAtualFTPIndex = sel - 1;
-            acessarFTP(servidorAtualFTPIndex, "/");
+            // Servidor SSH abre o terminal (os arquivos ficam em Triangulo > ABRIR ARQUIVOS).
+            extern void sshTerminalAbrir(int srvIdx);
+            if (listaServidoresFTP[servidorAtualFTPIndex].tipo == FTP_TIPO_SSH) sshTerminalAbrir(servidorAtualFTPIndex);
+            else acessarFTP(servidorAtualFTPIndex, "/");
         }
     }
     else if (menuAtual == MENU_BAIXAR_FTP_EDITAR_SERVIDOR) {
-        if (sel >= 0 && sel <= 4) abrirTecladoEdicaoFTP(uId, sel);
-        else if (sel == 5) { salvarServidoresFTP(); preencherMenuFTPServidores(ftpSelecionandoUpload); }
-        else if (sel == 6) {
+        FtpServer* sv = &listaServidoresFTP[servidorAtualFTPIndex];
+        if ((sel >= 0 && sel <= 4) || sel == 6) abrirTecladoEdicaoFTP(uId, sel);
+        else if (sel == 5) {
+            // Tipo: FTP -> SFTP -> SSH. A porta padrão acompanha (21 no FTP, 22 no SSH).
+            int antes = sv->tipo;
+            sv->tipo = (sv->tipo + 1) % 3;
+            if (antes == FTP_TIPO_FTP && sv->port == 21) sv->port = 22;
+            if (sv->tipo == FTP_TIPO_FTP && sv->port == 22) sv->port = 21;
+            preencherMenuEditarServidor(servidorAtualFTPIndex); sel = 5;
+        }
+        else if (sel == 9 || sel == 10) {
+            salvarServidoresFTP();
+            extern void sshTerminalAbrir(int srvIdx);
+            if (sel == 9) sshTerminalAbrir(servidorAtualFTPIndex);
+            else { ftpSelecionandoUpload = false; acessarFTP(servidorAtualFTPIndex, "/"); }
+        }
+        else if (sel == 7) { salvarServidoresFTP(); preencherMenuFTPServidores(ftpSelecionandoUpload); }
+        else if (sel == 8) {
             for (int i = servidorAtualFTPIndex; i < totalServidoresFTP - 1; i++) listaServidoresFTP[i] = listaServidoresFTP[i + 1];
             totalServidoresFTP--; salvarServidoresFTP(); preencherMenuFTPServidores(ftpSelecionandoUpload);
         }

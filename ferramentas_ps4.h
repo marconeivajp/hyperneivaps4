@@ -70,7 +70,8 @@ enum {
     FT_TELA_CONTATOS,
     FT_TELA_CAIXA,
     FT_TELA_TERMINAL,
-    FT_TELA_QR
+    FT_TELA_QR,
+    FT_TELA_AGENDA
 };
 
 enum {
@@ -92,6 +93,9 @@ enum {
 static int ftTela = FT_TELA_MENU;
 static int ftSel = 0;
 static int ftOff = 0;
+// Foco na barra de abas: Cima no topo da tela sobe para as abas, Esq/Dir troca, Baixo (ou X) desce.
+static bool ftFocoAbas = false;
+
 
 // ---------------------------------------------------------------- utilidades
 static void ftMkdirs(const char* caminho) {
@@ -116,21 +120,22 @@ static void ftLog(const char* texto) {
     fclose(f);
 }
 
+extern int hnQuadroW, hnQuadroH;   // 1920x1080, ou o quadro vertical do celular em pé (graphics.cpp)
 static void ftCaixa(uint32_t* p, int x, int y, int w, int h, uint32_t cor) {
     if (!p) return;
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
-    if (x + w > FT_LARGURA) w = FT_LARGURA - x;
-    if (y + h > FT_ALTURA) h = FT_ALTURA - y;
+    if (x + w > hnQuadroW) w = hnQuadroW - x;
+    if (y + h > hnQuadroH) h = hnQuadroH - y;
     for (int yy = y; yy < y + h; yy++) {
-        uint32_t* linha = p + (size_t)yy * FT_LARGURA;
+        uint32_t* linha = p + (size_t)yy * hnQuadroW;
         for (int xx = x; xx < x + w; xx++) linha[xx] = cor;
     }
 }
 
 static void ftFundo(uint32_t* p) {
     if (!p) return;
-    for (int i = 0; i < FT_LARGURA * FT_ALTURA; i++) p[i] = FT_COR_FUNDO;
+    for (int i = 0; i < hnQuadroW * hnQuadroH; i++) p[i] = FT_COR_FUNDO;
 }
 
 static void ftTextoCentral(uint32_t* p, const char* texto, int tam, int y, uint32_t cor) {
@@ -148,6 +153,13 @@ static void ftTopo(uint32_t* p, const char* titulo, const char* dica) {
 static void ftRodape(uint32_t* p, const char* texto) {
     ftCaixa(p, 0, FT_ALTURA - 58, FT_LARGURA, 58, FT_COR_TOPO);
     desenharTexto(p, texto, 22, 46, FT_ALTURA - 42, FT_COR_CINZA);
+}// Aba com foco: amarela e sublinhada.
+static void ftAbaDesenhar(uint32_t* p, int x, int y, int w, int h, const char* nome, int tam, bool ativo) {
+    bool foco = ativo && ftFocoAbas;
+    ftCaixa(p, x, y, w, h, foco ? FT_COR_AMARELO : ativo ? FT_COR_AZUL : FT_COR_CARTAO);
+    if (foco) ftCaixa(p, x, y + h + 3, w, 4, FT_COR_AMARELO);
+    int largura = (int)(strlen(nome) * tam * 0.56f);
+    desenharTexto(p, nome, tam, x + (w - largura) / 2, y + (h - tam) / 2, ativo ? 0xFF001018 : FT_COR_BRANCO);
 }
 
 static void ftAviso(const char* texto) {
@@ -246,19 +258,22 @@ static void ftImeProcessar(void) {
     if (botao == 0 && n > 0) ftImeResultado(modo, texto);
 }
 
+// ---------------------------------------------------------------- agenda e contatos (iguais ao PC)
+#include "ft_agenda_contatos.h"
+
 // ---------------------------------------------------------------- menu
 static const char* ftNomes[] = {
     "CALCULADORA", "BLOCO DE NOTAS", "RELOGIO", "GRAVADOR", "AFINADOR",
     "CONTATOS", "CAIXA DE ENTRADA", "TERMINAL", "IA / GEMINI", "QR / CODIGOS",
-    "PREVISAO DO TEMPO"
+    "PREVISAO DO TEMPO", "AGENDA"
 };
 static const char* ftDesc[] = {
     "Cientifica, conversoes, cotacoes e acoes", "Editar e salvar texto", "Hora, cronometro, timer e alarme",
-    "Gravar audio do microfone", "Afine violao e instrumentos", "Lista de contatos",
+    "Gravar audio do microfone", "Afine violao e instrumentos", "Tags, campos e ordem",
     "Mensagens recebidas", "Comandos do Hyper Neiva", "Perguntas, voz e imagens",
-    "QR, WhatsApp e barras", "Abrir a previsao do tempo"
+    "QR, WhatsApp e barras", "Abrir a previsao do tempo", "Eventos, tarefas e lembretes"
 };
-#define FT_TOTAL 11
+#define FT_TOTAL 12
 
 static void ftDesenharMenu(uint32_t* p) {
     ftFundo(p);
@@ -793,10 +808,10 @@ static int ftCalcMontarTeclas(FtCalcTecla* lista, int max) {
     return n;
 }
 
-static void ftCalcMover(int direcao) {
+static bool ftCalcMover(int direcao) {
     FtCalcTecla lista[FT_CALC_MAX_TECLAS];
     int n = ftCalcMontarTeclas(lista, FT_CALC_MAX_TECLAS);
-    if (n <= 0) return;
+    if (n <= 0) return false;
     if (ftCalcBotao < 0 || ftCalcBotao >= n) ftCalcBotao = 0;
     int cx = lista[ftCalcBotao].x * 2 + lista[ftCalcBotao].w;
     int cy = lista[ftCalcBotao].y * 2 + lista[ftCalcBotao].h;
@@ -815,6 +830,7 @@ static void ftCalcMover(int direcao) {
         if (nota < melhorNota) { melhorNota = nota; melhor = i; }
     }
     if (melhor >= 0) ftCalcBotao = melhor;
+    return melhor >= 0;
 }
 
 static void ftCalcPressionar(void) {
@@ -1969,13 +1985,8 @@ static void ftCalcDesenharLimitado(uint32_t* p, const char* texto, int tam, int 
 
 static void ftCalcDesenharAbas(uint32_t* p) {
     const char* nomes[5] = { "BASICA", "CONVERSOES", "FINANCEIRO", "COTACOES", "ACOES" };
-    for (int i = 0; i < 5; i++) {
-        int x = 60 + i * 300;
-        bool ativo = (i == ftCalcRecurso);
-        ftCaixa(p, x, 98, 286, 44, ativo ? FT_COR_AZUL : FT_COR_CARTAO);
-        int largura = (int)(strlen(nomes[i]) * 22 * 0.56f);
-        desenharTexto(p, nomes[i], 22, x + (286 - largura) / 2, 108, ativo ? 0xFF001018 : FT_COR_CINZA);
-    }
+    for (int i = 0; i < 5; i++) ftAbaDesenhar(p, 60 + i * 300, 98, 286, 44, nomes[i], 22, i == ftCalcRecurso);
+    desenharTexto(p, ftFocoAbas ? "Esq/Dir troca   Baixo volta" : "Cima (no topo) ou R1/L1: abas", 18, 1580, 110, ftFocoAbas ? FT_COR_AMARELO : 0xFF536273);
 }
 
 static void ftCalcDesenharPadrao(uint32_t* p) {
@@ -2436,6 +2447,7 @@ static void ftRelogioAtualizar(void) {
 }
 
 static void ftDesenharCalendario(uint32_t* p, const struct tm* hoje, int x, int y) {
+    agGarantir();
     int mes = hoje->tm_mon, ano = hoje->tm_year + 1900;
     static const char* meses[] = { "JANEIRO", "FEVEREIRO", "MARCO", "ABRIL", "MAIO", "JUNHO", "JULHO", "AGOSTO", "SETEMBRO", "OUTUBRO", "NOVEMBRO", "DEZEMBRO" };
     char titulo[64];
@@ -2465,20 +2477,16 @@ static void ftDesenharCalendario(uint32_t* p, const struct tm* hoje, int x, int 
         char num[8];
         snprintf(num, sizeof(num), "%d", d + 1);
         desenharTexto(p, num, 24, cx + 10, cy, ehHoje ? 0xFF001018 : FT_COR_BRANCO);
+        int evs[3]; int nEv = agEventosDoDia(d + 1, mes + 1, ano, evs, 3);
+        for (int k = 0; k < nEv; k++) ftCaixa(p, cx + 8 + k * 10, cy + 30, 7, 7, agCores[agEv[evs[k]].cor % AG_CORES]);
     }
 }
 
 static void ftDesenharRelogio(uint32_t* p) {
     ftFundo(p);
-    ftTopo(p, "RELOGIO & TEMPO", "L1/R1 muda a aba   X acao   Quadrado zera   Bolinha volta");
+    ftTopo(p, "RELOGIO & TEMPO", "Cima: abas   L1/R1 aba   X acao   Quadrado zera   O volta");
     static const char* abas[] = { "RELOGIO", "CRONOMETRO", "TIMER", "ALARME" };
-    for (int i = 0; i < 4; i++) {
-        int x = 300 + i * 300;
-        bool ativo = (i == ftRelogioAba);
-        ftCaixa(p, x, 120, 270, 56, ativo ? FT_COR_AZUL : FT_COR_CARTAO);
-        int largura = (int)(strlen(abas[i]) * 24 * 0.56f);
-        desenharTexto(p, abas[i], 24, x + (270 - largura) / 2, 134, ativo ? 0xFF001018 : FT_COR_BRANCO);
-    }
+    for (int i = 0; i < 4; i++) ftAbaDesenhar(p, 300 + i * 300, 120, 270, 56, abas[i], 24, i == ftRelogioAba);
 
     struct tm t;
     ftDataHora(&t);
@@ -2555,6 +2563,7 @@ static void ftDesenharRelogio(uint32_t* p) {
 // ---------------------------------------------------------------- gravador
 static volatile bool ftGravRodando = false;
 static volatile bool ftGravParar = false;
+static volatile bool ftGravPausado = false;
 static volatile int ftGravSegundos = 0;
 static volatile int ftGravErro = 0;
 static char ftGravArquivo[256] = "";
@@ -2617,6 +2626,7 @@ static void* ftGravThread(void*) {
             continue;
         }
         erros = 0;
+        if (ftGravPausado) continue;   // pausa: lê o microfone e descarta, para não acumular atraso
         int k = (r == 0 || r > 256) ? 256 : r;
         if (escritos + (uint32_t)k * 2u > 16000u * 600u * 2u) k = (int)((16000u * 600u * 2u - escritos) / 2u);
         size_t gravados = fwrite(lido, 2, (size_t)k, f);
@@ -2637,6 +2647,7 @@ static void ftGravIniciar(void) {
     ftGravErro = 0;
     ftGravSegundos = 0;
     ftGravParar = false;
+    ftGravPausado = false;
     ftGravArquivo[0] = 0;
     ftGravRodando = true;
     pthread_t th;
@@ -2647,38 +2658,359 @@ static void ftGravIniciar(void) {
     else pthread_detach(th);
 }
 
-static void ftGravContar(void) {
-    ftGravTotal = 0;
+// Gravações já feitas (lista à direita): tocar, apagar e enviar para Telegram, Dropbox ou Google Drive.
+#define FT_GRAV_MAX 200
+static char ftGravNomes[FT_GRAV_MAX][64];
+static long ftGravTam[FT_GRAV_MAX];
+static int ftGravN = 0, ftGravSel = 0, ftGravOffLista = 0, ftGravFoco = 0;   // foco 0 gravar, 1 lista
+static double ftGravListadoEm = -10.0, ftGravApagarEm = -10.0;
+static bool ftGravEnviarAberto = false;   // menu de opções da gravação
+static int ftGravEnviarSel = 0;
+static bool ftGravIcone = false;          // foco no ícone de opções do item (Direita na lista)
+#define FT_GRAV_OPCOES 6
+static char ftGravTocando[300] = "", ftGravMusicaAntes[256] = "";
+char hnEnvioAviso[220] = "";   // escrito pelas threads de envio (Telegram, Drive) e pelo gravador
+extern char musicaAtual[256];
+extern void tocarMusicaNova(const char* path);
+extern void fazerUploadDropbox(const char* localPath);
+extern bool chavesServicoConfigurado(const char* id);
+extern void gdriveEnviarArquivo(const char* caminho);
+bool tgEnviarParaSalvas(const char* caminho);
+
+// Mais nova primeiro, pela data no nome (tipo_AAAAMMDD_HHMMSS.ext), qualquer que seja o tipo.
+static const char* ftGravData(const char* n) { const char* u = strchr(n, '_'); return u ? u + 1 : n; }
+static int ftGravComparar(const void* a, const void* b) { return strcmp(ftGravData((const char*)b), ftGravData((const char*)a)); }
+static void ftGravListar(void) {
+    ftGravN = 0;
     DIR* d = opendir(FT_GRAVACOES);
-    if (!d) return;
-    struct dirent* e;
-    while ((e = readdir(d))) {
-        if (strstr(e->d_name, ".wav")) ftGravTotal++;
+    if (d) {
+        struct dirent* e;
+        while ((e = readdir(d)) && ftGravN < FT_GRAV_MAX) {
+            size_t n = strlen(e->d_name);
+            if (n < 5 || n >= 64) continue;
+            const char* ext = e->d_name + n - 4;
+            if (strcasecmp(ext, ".wav") && strcasecmp(ext, ".mp4") && strcasecmp(ext, ".jpg") && strcasecmp(ext, ".png")) continue;
+            snprintf(ftGravNomes[ftGravN++], 64, "%s", e->d_name);
+        }
+        closedir(d);
     }
-    closedir(d);
+    qsort(ftGravNomes, ftGravN, 64, ftGravComparar);
+    for (int i = 0; i < ftGravN; i++) {
+        char c[320]; snprintf(c, sizeof(c), FT_GRAVACOES "/%s", ftGravNomes[i]);
+        struct stat st; ftGravTam[i] = stat(c, &st) == 0 ? (long)st.st_size : 0;
+    }
+    if (ftGravSel >= ftGravN) ftGravSel = ftGravN > 0 ? ftGravN - 1 : 0;
+    ftGravTotal = ftGravN;
+    ftGravListadoEm = ftSegundos();
+}
+static void ftGravCaminho(int i, char* saida, int tam) { snprintf(saida, tam, FT_GRAVACOES "/%s", ftGravNomes[i]); }
+static bool ftGravEstaTocando(const char* caminho) { return ftGravTocando[0] && !strcmp(ftGravTocando, caminho) && !strcmp(musicaAtual, caminho); }
+static void ftGravPararPlay(void) {
+    if (!ftGravTocando[0]) return;
+    if (!strcmp(musicaAtual, ftGravTocando)) tocarMusicaNova(ftGravMusicaAntes[0] ? ftGravMusicaAntes : "PARADO");
+    ftGravTocando[0] = 0;
+}
+static bool ftGravExt(const char* nome, const char* ext) { size_t n = strlen(nome); return n > 4 && !strcasecmp(nome + n - 4, ext); }
+static void ftGravTocar(int i) {
+    char c[300]; ftGravCaminho(i, c, sizeof(c));
+    // Vídeo (câmera ou tela) no player do app; foto e print no editor de imagem.
+    if (ftGravExt(c, ".mp4")) { ftGravPararPlay(); extern void iniciarVideoMP4(const char* caminho); iniciarVideoMP4(c); return; }
+    if (ftGravExt(c, ".jpg") || ftGravExt(c, ".png")) {
+        extern bool editorImagemAbrir(const char* caminho);
+        if (!editorImagemAbrir(c)) snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Nao consegui abrir %.60s", ftGravNomes[i]);
+        return;
+    }
+    if (ftGravEstaTocando(c)) { ftGravPararPlay(); return; }
+    if (!ftGravTocando[0] || strcmp(musicaAtual, ftGravTocando)) snprintf(ftGravMusicaAntes, sizeof(ftGravMusicaAntes), "%s", musicaAtual);
+    snprintf(ftGravTocando, sizeof(ftGravTocando), "%s", c);
+    tocarMusicaNova(c);
+}
+// Nome tipo_AAAAMMDD_HHMMSS.ext vira "Camera  26/11/2026 10:53:12" (gravacao = audio).
+static void ftGravRotulo(const char* nome, char* saida, int tam) {
+    int a, m, d, hh, mi, ss;
+    static const char* tipos[][2] = { { "gravacao_", "Audio" }, { "video_", "Camera" }, { "foto_", "Foto" }, { "tela_", "Tela" },
+                                      { "print_", "Print" }, { "tudo_", "Tela+camera" } };
+    const char* tipo = "";
+    for (unsigned k = 0; k < sizeof(tipos) / sizeof(tipos[0]); k++) if (!strncmp(nome, tipos[k][0], strlen(tipos[k][0]))) tipo = tipos[k][1];
+    if (sscanf(ftGravData(nome), "%4d%2d%2d_%2d%2d%2d", &a, &m, &d, &hh, &mi, &ss) == 6) snprintf(saida, tam, "%s%s%02d/%02d/%04d %02d:%02d:%02d", tipo, tipo[0] ? "  " : "", d, m, a, hh, mi, ss);
+    else snprintf(saida, tam, "%.40s", nome);
+}
+static void ftGravEnviar(int destino) {
+    if (ftGravSel < 0 || ftGravSel >= ftGravN) return;
+    char c[300]; ftGravCaminho(ftGravSel, c, sizeof(c));
+    if (destino == 0) tgEnviarParaSalvas(c);
+    else if (destino == 1) {
+        if (!chavesServicoConfigurado("dropbox")) snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Dropbox sem token: preencha em Extra > Chaves de API > Serviços > Dropbox.");
+        else { fazerUploadDropbox(c); snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Enviando %.60s para o Dropbox (pasta HyperNeiva_Uploads)...", ftGravNomes[ftGravSel]); }
+    }
+    else gdriveEnviarArquivo(c);
+}
+#ifdef HN_ANDROID
+extern "C" { bool hnPlatTemCamera(void); void hnPlatCapturaPrevia(int x, int y, int w, int h, bool frente);
+             bool hnPlatCaptura(const char* acao, const char* caminho, int extra); int hnPlatCapturaEstado(char* msg, int tam); }
+#endif
+// ---- Modos do gravador: além do áudio, câmera, foto, tela, print e tela+câmera (Android, classe Captura).
+#define FT_GRAV_MODOS 6
+static const char* FT_GRAV_MODO_NOME[FT_GRAV_MODOS] = { "Audio", "Camera (video)", "Foto", "Gravar a tela", "Print da tela", "Tela + camera + audio" };
+static int ftGravModo = 0;
+static int ftCapEstado = 0;            // 0 parado, 1 gravando, 2 pausado, 3 esperando a permissão do sistema
+static char ftCapMsg[200] = "";
+static double ftCapInicio = 0, ftCapPausaEm = 0, ftCapPausado = 0, ftCapLidoEm = -10;
+static bool ftGravCapturando(void) { return ftCapEstado == 1 || ftCapEstado == 2 || ftCapEstado == 3; }
+static int ftCapSegundos(void) {
+    if (ftCapEstado != 1 && ftCapEstado != 2) return 0;
+    double fim = ftCapEstado == 2 ? ftCapPausaEm : ftSegundos();
+    return (int)(fim - ftCapInicio - ftCapPausado);
+}
+#ifdef HN_ANDROID
+static int ftRtPrevia[4] = { 0, 0, 0, 0 };   // prévia no quadro em pé (desenhada por ferramentasRenderizarRetrato)
+static int ftRtPreviaQuadro = -1000;          // último quadro em pé que mostrou a prévia
+#endif
+#define FT_PREVIA_X 430
+#define FT_PREVIA_Y 300
+#define FT_PREVIA_W 500
+#define FT_PREVIA_H 281
+// Chamada a cada quadro (hnCamadaControles): abre ou fecha a prévia da câmera e lê o estado da captura.
+void ftCapturaTick(void) {
+#ifdef HN_ANDROID
+    static bool previaAberta = false, previaFrente = false;
+    extern bool videoRodando;
+    bool quer = menuAtual == MENU_FERRAMENTAS && ftTela == FT_TELA_GRAVADOR && !videoRodando
+                && (ftGravModo == 1 || ftGravModo == 2 || ftGravModo == 5);
+    bool frente = ftGravModo == 5;
+    // Em pé, o Gravador desenha a prévia noutro lugar (ftRtPrevia); a posição é reenviada a cada 0,5 s, o que
+    // também corrige a conta quando a tela troca entre deitada e em pé.
+    extern int frameContadorGlobal;
+    bool emPe = frameContadorGlobal - ftRtPreviaQuadro <= 3;
+    static double previaEnviadaEm = 0;
+    if (quer && (!previaAberta || frente != previaFrente || ftSegundos() - previaEnviadaEm > 0.5)) {
+        if (emPe) hnPlatCapturaPrevia(ftRtPrevia[0], ftRtPrevia[1], ftRtPrevia[2], ftRtPrevia[3], frente);
+        else hnPlatCapturaPrevia(FT_PREVIA_X, FT_PREVIA_Y, FT_PREVIA_W, FT_PREVIA_H, frente);
+        previaAberta = true; previaFrente = frente; previaEnviadaEm = ftSegundos();
+    }
+    // A tela+câmera grava a tela inteira: a prévia continua mesmo se o usuário sair do app.
+    if (!quer && previaAberta && !(ftGravModo == 5 && ftCapEstado == 1)) { hnPlatCaptura("fechar_previa", NULL, 0); previaAberta = false; }
+    if (ftSegundos() - ftCapLidoEm > 0.3) {
+        ftCapLidoEm = ftSegundos();
+        int antes = ftCapEstado;
+        ftCapEstado = hnPlatCapturaEstado(ftCapMsg, sizeof(ftCapMsg));
+        if (ftCapEstado == 1 && antes != 1 && antes != 2) { ftCapInicio = ftSegundos(); ftCapPausado = 0; }
+        if (ftCapEstado == 2 && antes == 1) ftCapPausaEm = ftSegundos();
+        if (ftCapEstado == 1 && antes == 2) ftCapPausado += ftSegundos() - ftCapPausaEm;
+        if (ftCapEstado == 0 && antes != 0) ftGravListadoEm = -10.0;   // arquivo novo na lista
+    }
+#endif
+}
+static void ftCapNome(const char* tipo, const char* ext, char* saida, int tam) {
+    time_t agora = time(NULL);
+    struct tm* t = localtime(&agora);
+    snprintf(saida, tam, FT_GRAVACOES "/%s_%04d%02d%02d_%02d%02d%02d.%s", tipo, t ? t->tm_year + 1900 : 0, t ? t->tm_mon + 1 : 0,
+             t ? t->tm_mday : 0, t ? t->tm_hour : 0, t ? t->tm_min : 0, t ? t->tm_sec : 0, ext);
+}
+// X no painel da esquerda, nos modos de câmera e tela.
+static void ftCapAcao(void) {
+#ifdef HN_ANDROID
+    ftMkdirs(FT_GRAVACOES);
+    char c[300];
+    if (ftCapEstado == 1 && ftGravModo != 2 && ftGravModo != 4) { hnPlatCaptura("pausar", NULL, 0); return; }
+    if (ftCapEstado == 2) { hnPlatCaptura("continuar", NULL, 0); return; }
+    if (ftCapEstado != 0) return;
+    if (ftGravModo == 1) { ftCapNome("video", "mp4", c, sizeof(c)); hnPlatCaptura("video", c, 0); }
+    else if (ftGravModo == 2) { ftCapNome("foto", "jpg", c, sizeof(c)); hnPlatCaptura("foto", c, 0); }
+    else if (ftGravModo == 3) { ftCapNome("tela", "mp4", c, sizeof(c)); hnPlatCaptura("tela", c, 1); }
+    else if (ftGravModo == 4) { ftCapNome("print", "png", c, sizeof(c)); hnPlatCaptura("print", c, 3000); }
+    else if (ftGravModo == 5) { ftCapNome("tudo", "mp4", c, sizeof(c)); hnPlatCaptura("tela", c, 1); }
+    ftCapLidoEm = -10;
+#else
+    snprintf(ftCapMsg, sizeof(ftCapMsg), "Camera, tela e print so no Android. No PS4 use o botao SHARE.");
+#endif
+}
+static void ftCapParar(void) {
+#ifdef HN_ANDROID
+    if (ftGravCapturando()) hnPlatCaptura("parar", NULL, 0);
+    ftCapLidoEm = -10;
+#endif
+}
+
+static void ftGravControles(uint32_t novo) {
+    if (ftSegundos() - ftGravListadoEm > 1.0) ftGravListar();
+    if (ftGravEnviarAberto) {
+        if (novo & ORBIS_PAD_BUTTON_UP) ftGravEnviarSel = (ftGravEnviarSel + FT_GRAV_OPCOES - 1) % FT_GRAV_OPCOES;
+        if (novo & ORBIS_PAD_BUTTON_DOWN) ftGravEnviarSel = (ftGravEnviarSel + 1) % FT_GRAV_OPCOES;
+        if (novo & ORBIS_PAD_BUTTON_CROSS) {
+            ftGravEnviarAberto = false;
+            int op = ftGravEnviarSel;
+            if (op == 0) ftGravTocar(ftGravSel);
+            else if (op >= 1 && op <= 3) ftGravEnviar(op - 1);
+            else if (op == 4) {
+                char c[300]; ftGravCaminho(ftGravSel, c, sizeof(c));
+                if (ftGravEstaTocando(c)) ftGravPararPlay();
+                bool ok = remove(c) == 0;
+                snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), ok ? "Apagada: %.60s" : "Nao consegui apagar %.60s", ftGravNomes[ftGravSel]);
+                ftGravListar();
+                if (ftGravN == 0) ftGravFoco = 0;
+            }
+        }
+        if (novo & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_TRIANGLE)) ftGravEnviarAberto = false;
+        return;
+    }
+    if (ftGravFoco == 0) {
+        // Cima/Baixo troca o modo (só parado).
+        bool ocupado = ftGravRodando || ftGravCapturando();
+        if (!ocupado && (novo & ORBIS_PAD_BUTTON_UP)) { ftGravModo = (ftGravModo + FT_GRAV_MODOS - 1) % FT_GRAV_MODOS; ftCapMsg[0] = 0; }
+        if (!ocupado && (novo & ORBIS_PAD_BUTTON_DOWN)) { ftGravModo = (ftGravModo + 1) % FT_GRAV_MODOS; ftCapMsg[0] = 0; }
+        if (novo & ORBIS_PAD_BUTTON_CROSS) {
+            if (ftGravModo != 0) ftCapAcao();
+            else if (!ftGravRodando) { ftGravPararPlay(); ftGravIniciar(); }
+            else ftGravPausado = !ftGravPausado;
+        }
+        if (novo & ORBIS_PAD_BUTTON_SQUARE) {
+            if (ftGravRodando) { ftGravPausado = false; ftGravParar = true; ftGravListadoEm = -10.0; }
+            if (ftGravCapturando()) ftCapParar();
+        }
+        if ((novo & ORBIS_PAD_BUTTON_RIGHT) && ftGravN > 0) ftGravFoco = 1;
+        if (novo & ORBIS_PAD_BUTTON_CIRCLE) {
+            if (ftGravRodando) { ftGravPausado = false; ftGravParar = true; }
+            ftCapParar();
+            ftGravPararPlay();
+            ftTela = FT_TELA_MENU;
+        }
+        return;
+    }
+    // Lista
+    if ((novo & ORBIS_PAD_BUTTON_LEFT) && ftGravIcone) { ftGravIcone = false; return; }
+    if ((novo & ORBIS_PAD_BUTTON_RIGHT) && ftGravN > 0) { ftGravIcone = true; return; }
+    if (ftGravN <= 0 || (novo & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_CIRCLE))) { ftGravFoco = 0; ftGravIcone = false; ftGravApagarEm = -10.0; return; }
+    if ((novo & ORBIS_PAD_BUTTON_CROSS) && ftGravIcone) { ftGravEnviarAberto = true; ftGravEnviarSel = 0; return; }
+    if (novo & ORBIS_PAD_BUTTON_UP) { ftGravSel = (ftGravSel + ftGravN - 1) % ftGravN; ftGravApagarEm = -10.0; }
+    if (novo & ORBIS_PAD_BUTTON_DOWN) { ftGravSel = (ftGravSel + 1) % ftGravN; ftGravApagarEm = -10.0; }
+    if (novo & ORBIS_PAD_BUTTON_CROSS) ftGravTocar(ftGravSel);
+    if (novo & ORBIS_PAD_BUTTON_TRIANGLE) { ftGravEnviarAberto = true; ftGravEnviarSel = 0; }
+    if (novo & ORBIS_PAD_BUTTON_SQUARE) {
+        char c[300]; ftGravCaminho(ftGravSel, c, sizeof(c));
+        if (ftSegundos() - ftGravApagarEm < 5.0) {
+            if (ftGravEstaTocando(c)) ftGravPararPlay();
+            bool ok = remove(c) == 0;
+            snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), ok ? "Apagada: %.60s" : "Nao consegui apagar %.60s", ftGravNomes[ftGravSel]);
+            ftGravApagarEm = -10.0;
+            ftGravListar();
+            if (ftGravN == 0) ftGravFoco = 0;
+        }
+        else { ftGravApagarEm = ftSegundos(); snprintf(hnEnvioAviso, sizeof(hnEnvioAviso), "Aperte Quadrado de novo para apagar %.60s.", ftGravNomes[ftGravSel]); }
+    }
 }
 
 static void ftDesenharGravador(uint32_t* p) {
     ftFundo(p);
-    ftTopo(p, "GRAVADOR DE AUDIO", "Microfone do controle, fone ou camera do PS4");
-    ftGravContar();
-    ftCaixa(p, 260, 170, 1400, 500, FT_COR_CARTAO);
-    ftCaixa(p, 260, 170, 8, 500, ftGravRodando ? FT_COR_VERMELHO : FT_COR_AZUL);
-    desenharTexto(p, ftGravRodando ? "GRAVANDO" : (ftGravErro ? "ERRO" : "PRONTO"), 42, 320, 230, ftGravRodando ? FT_COR_VERMELHO : (ftGravErro ? FT_COR_VERMELHO : FT_COR_VERDE));
-    char tempo[32];
-    ftHorario(ftGravSegundos, tempo, sizeof(tempo), false);
-    desenharTexto(p, tempo, 96, 320, 310, FT_COR_BRANCO);
-    if (ftGravArquivo[0]) desenharTexto(p, ftGravArquivo, 22, 320, 450, FT_COR_CINZA);
-    if (ftGravErro) {
-        char e[160];
-        snprintf(e, sizeof(e), "Microfone nao encontrado (0x%X). Ligue um fone com microfone.", (unsigned)ftGravErro);
-        desenharTexto(p, e, 26, 320, 520, FT_COR_VERMELHO);
+    ftTopo(p, "GRAVADOR", "Audio, camera, foto, tela e print");
+    if (ftSegundos() - ftGravListadoEm > 1.0) ftGravListar();
+    // Esquerda: modos (coluna) e o modo escolhido.
+    bool focoGravar = ftGravFoco == 0 && !ftGravEnviarAberto;
+    bool audio = ftGravModo == 0;
+    bool gravando = audio ? ftGravRodando : ftGravCapturando();
+    bool pausado = audio ? ftGravPausado : ftCapEstado == 2;
+    ftCaixa(p, 60, 130, 900, 760, FT_COR_CARTAO);
+    ftCaixa(p, 60, 130, 8, 760, gravando ? (pausado ? FT_COR_AMARELO : FT_COR_VERMELHO) : (focoGravar ? FT_COR_AZUL : 0xFF2A3644));
+    for (int i = 0; i < FT_GRAV_MODOS; i++) {
+        int y = 150 + i * 72;
+        bool s = i == ftGravModo;
+        ftCaixa(p, 85, y, 320, 62, s ? (focoGravar ? FT_COR_CARTAO_SEL : 0xFF22303F) : 0xFF151C25);
+        if (s) ftCaixa(p, 85, y, 6, 62, focoGravar ? FT_COR_AZUL : FT_COR_CINZA);
+        desenharTexto(p, FT_GRAV_MODO_NOME[i], 22, 105, y + 19, s ? (focoGravar ? FT_COR_AZUL : FT_COR_BRANCO) : FT_COR_CINZA);
     }
-    char total[96];
-    snprintf(total, sizeof(total), "Gravacoes em " FT_GRAVACOES ": %d", ftGravTotal);
-    desenharTexto(p, total, 24, 320, 600, FT_COR_CINZA);
-    desenharTexto(p, "X iniciar/parar   Quadrado apagar a ultima   Bolinha volta", 24, 320, 720, FT_COR_CINZA);
-    ftRodape(p, "O audio fica em WAV 16 kHz, mono. Tambem da para ouvir no PC.");
+    const char* estado = gravando ? (ftCapEstado == 3 && !audio ? "AGUARDANDO" : pausado ? "PAUSADO" : "GRAVANDO") : (audio && ftGravErro ? "ERRO" : "PRONTO");
+    uint32_t corEstado = gravando ? (pausado || ftCapEstado == 3 ? FT_COR_AMARELO : FT_COR_VERMELHO) : (audio && ftGravErro ? FT_COR_VERMELHO : FT_COR_VERDE);
+    desenharTexto(p, estado, 34, 430, 150, corEstado);
+    if (gravando && !pausado && ((int)(ftSegundos() * 2) & 1)) { for (int y = -12; y <= 12; y++) for (int x = -12; x <= 12; x++) if (x * x + y * y <= 144) p[(170 + y) * FT_LARGURA + 700 + x] = FT_COR_VERMELHO; }
+    char tempo[32];
+    ftHorario(audio ? ftGravSegundos : ftCapSegundos(), tempo, sizeof(tempo), false);
+    if (ftGravModo != 2 && ftGravModo != 4) desenharTexto(p, tempo, 64, 430, 205, FT_COR_BRANCO);
+    bool comPrevia = ftGravModo == 1 || ftGravModo == 2 || ftGravModo == 5;
+    if (comPrevia) {
+        // A prévia da câmera (Android) fica por cima deste retângulo.
+        ftCaixa(p, FT_PREVIA_X, FT_PREVIA_Y, FT_PREVIA_W, FT_PREVIA_H, 0xFF000000);
+#ifdef HN_ANDROID
+        if (!hnPlatTemCamera()) desenharTexto(p, "Nenhuma camera neste aparelho", 22, FT_PREVIA_X + 20, FT_PREVIA_Y + 120, FT_COR_CINZA);
+#else
+        desenharTexto(p, "Camera so no Android", 22, FT_PREVIA_X + 20, FT_PREVIA_Y + 120, FT_COR_CINZA);
+#endif
+    }
+    else {
+        static const char* dica[FT_GRAV_MODOS] = { "Microfone do controle, fone ou do aparelho.", "", "",
+            "Grava a tela inteira com o som do microfone. Pode sair do app (Home) que continua gravando.",
+            "Espera 3 s e fotografa a tela inteira. Da tempo de abrir outro app.", "" };
+        int yy = 320;
+        const char* t = dica[ftGravModo];
+        char linha[64];
+        while (*t && yy < 520) {   // quebra simples em linhas de ~40 letras
+            int n = (int)strlen(t); if (n > 40) { n = 40; while (n > 20 && t[n] != ' ') n--; }
+            snprintf(linha, sizeof(linha), "%.*s", n, t); desenharTexto(p, linha, 22, 430, yy, FT_COR_CINZA);
+            t += n; while (*t == ' ') t++; yy += 34;
+        }
+    }
+    if (audio && ftGravArquivo[0]) { const char* b = strrchr(ftGravArquivo, '/'); desenharTexto(p, b ? b + 1 : ftGravArquivo, 20, 430, 600, FT_COR_CINZA); }
+    if (audio && ftGravErro) {
+        char e[160];
+        snprintf(e, sizeof(e), "Microfone nao encontrado (0x%X).", (unsigned)ftGravErro);
+        desenharTexto(p, e, 22, 430, 640, FT_COR_VERMELHO);
+    }
+    if (!audio && ftCapMsg[0]) desenharTexto(p, ftCapMsg, 20, 85, 600, FT_COR_AMARELO);
+    // Botões de ação.
+    bool aguardando = !audio && ftCapEstado == 3;
+    const char* xAcao = aguardando ? "Confirme na janela do sistema" : ftGravModo == 2 ? "X  Tirar foto" : ftGravModo == 4 ? "X  Tirar print" :
+                        gravando ? (pausado ? "X  Continuar" : "X  Pausar") : "X  Gravar";
+    const char* acoes[3] = { xAcao, gravando && !aguardando && ftGravModo != 2 && ftGravModo != 4 ? "Quadrado  Parar e salvar" : "", "Direita  Arquivos" };
+    for (int i = 0, linha = 0; i < 3; i++) if (acoes[i][0]) {
+        int y = 650 + linha++ * 78;
+        ftCaixa(p, 85, y, 560, 64, i == 0 && focoGravar ? FT_COR_CARTAO_SEL : 0xFF151C25);
+        desenharTexto(p, acoes[i], 26, 110, y + 18, i == 0 && focoGravar ? FT_COR_AZUL : FT_COR_BRANCO);
+    }
+    // Direita: lista de gravações.
+    bool focoLista = ftGravFoco == 1;
+    ftCaixa(p, 990, 130, 870, 760, FT_COR_CARTAO);
+    ftCaixa(p, 990, 130, 8, 760, focoLista ? FT_COR_AZUL : 0xFF2A3644);
+    char titulo[80]; snprintf(titulo, sizeof(titulo), "ARQUIVOS (%d)", ftGravN);
+    desenharTexto(p, titulo, 28, 1030, 150, focoLista ? FT_COR_AMARELO : FT_COR_BRANCO);
+    if (ftGravN == 0) desenharTexto(p, "Nenhuma gravacao ainda.", 24, 1030, 220, FT_COR_CINZA);
+    const int visiveis = 9;
+    if (ftGravSel < ftGravOffLista) ftGravOffLista = ftGravSel;
+    if (ftGravSel >= ftGravOffLista + visiveis) ftGravOffLista = ftGravSel - visiveis + 1;
+    for (int k = 0; k < visiveis && ftGravOffLista + k < ftGravN; k++) {
+        int i = ftGravOffLista + k, y = 205 + k * 72;
+        bool s = focoLista && i == ftGravSel;
+        char c[300]; ftGravCaminho(i, c, sizeof(c));
+        bool tocando = ftGravEstaTocando(c);
+        ftCaixa(p, 1020, y, 810, 62, s ? FT_COR_CARTAO_SEL : 0xFF151C25);
+        char rot[64]; ftGravRotulo(ftGravNomes[i], rot, sizeof(rot));
+        desenharTexto(p, rot, 24, 1040, y + 8, s ? FT_COR_AZUL : FT_COR_BRANCO);
+        long seg = ftGravTam[i] > 44 ? (ftGravTam[i] - 44) / 32000 : 0;
+        char info[64];
+        if (ftGravExt(ftGravNomes[i], ".wav")) snprintf(info, sizeof(info), "%ld:%02ld   %.1f MB%s", seg / 60, seg % 60, ftGravTam[i] / 1048576.0, tocando ? "   TOCANDO" : "");
+        else snprintf(info, sizeof(info), "%.1f MB", ftGravTam[i] / 1048576.0);
+        desenharTexto(p, info, 18, 1040, y + 38, tocando ? FT_COR_VERDE : FT_COR_CINZA);
+        // Ícone de opções (três pontos): Direita chega nele, X abre o menu.
+        bool ic = s && ftGravIcone;
+        ftCaixa(p, 1740, y + 8, 80, 46, ic ? FT_COR_AMARELO : 0xFF2A3644);
+        for (int k = 0; k < 3; k++) ftCaixa(p, 1775, y + 16 + k * 11, 8, 8, ic ? 0xFF001018 : FT_COR_BRANCO);
+    }
+    if (focoLista) desenharTexto(p, "X tocar   Direita/Triangulo/segure OK: opcoes   Quadrado 2x apagar", 19, 1020, 860, FT_COR_CINZA);
+    // Menu de opções da gravação.
+    if (ftGravEnviarAberto) {
+        char c[300]; ftGravCaminho(ftGravSel, c, sizeof(c));
+        const char* ops[FT_GRAV_OPCOES] = { !ftGravExt(c, ".wav") ? "Abrir" : ftGravEstaTocando(c) ? "Parar" : "Tocar", "Enviar para o Telegram (Mensagens salvas)", "Enviar para o Dropbox (HyperNeiva_Uploads)",
+                                           "Enviar para o Google Drive (Meu Drive)", "Apagar", "Cancelar" };
+        ftCaixa(p, 1020, 250, 820, 110 + FT_GRAV_OPCOES * 70, 0xFF0B1624);
+        ftCaixa(p, 1020, 250, 820, 4, FT_COR_AZUL);
+        char rot[64]; ftGravRotulo(ftGravNomes[ftGravSel], rot, sizeof(rot));
+        desenharTexto(p, rot, 28, 1050, 272, FT_COR_BRANCO);
+        for (int i = 0; i < FT_GRAV_OPCOES; i++) {
+            ftCaixa(p, 1050, 330 + i * 70, 760, 58, i == ftGravEnviarSel ? FT_COR_CARTAO_SEL : FT_COR_CARTAO);
+            desenharTexto(p, ops[i], 24, 1070, 345 + i * 70, i == ftGravEnviarSel ? FT_COR_AZUL : (i == 4 ? FT_COR_VERMELHO : FT_COR_BRANCO));
+        }
+    }
+    if (hnEnvioAviso[0]) desenharTexto(p, hnEnvioAviso, 22, 60, 920, FT_COR_AMARELO);
+    ftRodape(p, focoLista ? "Cima/Baixo escolhe   X abrir/tocar   Triangulo opcoes   Quadrado apagar   Esquerda/O volta"
+                          : "Cima/Baixo modo   X gravar/foto/print   Quadrado parar   Direita arquivos   O volta (para a gravacao)");
 }
 
 // ---------------------------------------------------------------- afinador
@@ -2978,70 +3310,6 @@ static void ftDesenharAfinador(uint32_t* p) {
     ftRodape(p, "X ouvir/parar   Quadrado cromatico/violao   Bolinha voltar");
 }
 
-// ---------------------------------------------------------------- contatos
-#define FT_MAX_CONTATOS 60
-struct FtContato { char nome[64]; char fone[48]; };
-static FtContato ftContatos[FT_MAX_CONTATOS];
-static int ftContTotal = 0;
-static int ftContSel = 0;
-static bool ftContDetalhe = false;
-static char ftContNomeTemp[64];
-
-static void ftContatosSalvar(void) {
-    ftMkdirs(FT_CONF);
-    FILE* f = fopen(FT_CONF "/contatos_hn.txt", "w");
-    if (!f) return;
-    for (int i = 0; i < ftContTotal; i++) fprintf(f, "%s|%s\n", ftContatos[i].nome, ftContatos[i].fone);
-    fclose(f);
-}
-
-static void ftContatosCarregar(void) {
-    ftContTotal = 0;
-    FILE* f = fopen(FT_CONF "/contatos_hn.txt", "r");
-    if (f) {
-        char linha[256];
-        while (fgets(linha, sizeof(linha), f) && ftContTotal < FT_MAX_CONTATOS) {
-            linha[strcspn(linha, "\r\n")] = 0;
-            char* barra = strchr(linha, '|');
-            if (!barra) continue;
-            *barra = 0;
-            snprintf(ftContatos[ftContTotal].nome, sizeof(ftContatos[0].nome), "%s", linha);
-            snprintf(ftContatos[ftContTotal].fone, sizeof(ftContatos[0].fone), "%s", barra + 1);
-            ftContTotal++;
-        }
-        fclose(f);
-    }
-    if (ftContSel >= ftContTotal) ftContSel = ftContTotal - 1;
-    if (ftContSel < 0) ftContSel = 0;
-}
-
-static void ftDesenharContatos(uint32_t* p) {
-    ftFundo(p);
-    ftTopo(p, "CONTATOS", "X abrir   Quadrado novo   Triangulo apagar   Bolinha volta");
-    if (ftContDetalhe && ftContTotal > 0) {
-        ftCaixa(p, 260, 170, 1400, 620, FT_COR_CARTAO);
-        desenharTexto(p, ftContatos[ftContSel].nome, 48, 320, 230, FT_COR_AZUL);
-        desenharTexto(p, ftContatos[ftContSel].fone, 40, 320, 320, FT_COR_BRANCO);
-        desenharTexto(p, "X ou Bolinha volta para a lista", 24, 320, 430, FT_COR_CINZA);
-    }
-    else {
-        int inicio = ftContSel - 10;
-        if (inicio < 0) inicio = 0;
-        if (inicio > ftContTotal - 12) inicio = ftContTotal - 12;
-        if (inicio < 0) inicio = 0;
-        int fim = inicio + 12;
-        if (fim > ftContTotal) fim = ftContTotal;
-        for (int i = inicio; i < fim; i++) {
-            int y = 170 + (i - inicio) * 64;
-            if (i == ftContSel) ftCaixa(p, 220, y - 8, 1480, 54, FT_COR_CARTAO_SEL);
-            desenharTexto(p, ftContatos[i].nome, 30, 260, y, i == ftContSel ? FT_COR_AMARELO : FT_COR_BRANCO);
-            desenharTexto(p, ftContatos[i].fone, 26, 900, y + 4, FT_COR_CINZA);
-        }
-        if (!ftContTotal) ftTextoCentral(p, "Nenhum contato. Aperte Quadrado para criar.", 30, 360, FT_COR_CINZA);
-    }
-    ftRodape(p, "Contatos locais do Hyper Neiva. O Telegram continua no menu EXTRA.");
-}
-
 // ---------------------------------------------------------------- caixa de entrada
 #define FT_MAX_MSGS 60
 struct FtMsg { char de[64]; char assunto[80]; char texto[400]; };
@@ -3262,7 +3530,7 @@ static void ftDesenharCodigoBarras(uint32_t* p, const char* dados, int x, int y,
         n++;
     }
     digitos[n] = 0;
-    int unidade = largura / (n / 2 * 14 + 8);
+    int unidade = largura / (n / 2 * 18 + 9);   // por par: 2 largas (3) e 3 estreitas em cada dígito; início 4, fim 5
     if (unidade < 2) unidade = 2;
     int cx = x;
     int total = 0;
@@ -3294,15 +3562,9 @@ static void ftDesenharCodigoBarras(uint32_t* p, const char* dados, int x, int y,
 
 static void ftDesenharQr(uint32_t* p) {
     ftFundo(p);
-    ftTopo(p, "QR E CODIGO DE BARRAS", "L1/R1 muda a aba   X digitar   Bolinha volta");
+    ftTopo(p, "QR E CODIGO DE BARRAS", "Cima: abas (Esq/Dir troca)   L1/R1   X digitar   O volta");
     static const char* abas[] = { "QR CODE", "WHATSAPP", "COD. BARRAS", "LER" };
-    for (int i = 0; i < 4; i++) {
-        int x = 230 + i * 350;
-        bool ativo = (i == ftQrAba);
-        ftCaixa(p, x, 120, 320, 56, ativo ? FT_COR_AZUL : FT_COR_CARTAO);
-        int largura = (int)(strlen(abas[i]) * 24 * 0.56f);
-        desenharTexto(p, abas[i], 24, x + (320 - largura) / 2, 134, ativo ? 0xFF001018 : FT_COR_BRANCO);
-    }
+    for (int i = 0; i < 4; i++) ftAbaDesenhar(p, 230 + i * 350, 120, 320, 56, abas[i], 24, i == ftQrAba);
 
     if (ftQrAba == 0) {
         desenharTexto(p, "Texto ou link:", 26, 240, 230, FT_COR_CINZA);
@@ -3340,23 +3602,7 @@ static void ftDesenharQr(uint32_t* p) {
 
 // ---------------------------------------------------------------- IME resultados
 static void ftImeResultado(int modo, const char* texto) {
-    if (modo == FT_IME_CONTATO_NOME) {
-        snprintf(ftContNomeTemp, sizeof(ftContNomeTemp), "%s", texto);
-        ftImeAbrir(FT_IME_CONTATO_FONE, "Telefone do contato", "", 40);
-        return;
-    }
-    if (modo == FT_IME_CONTATO_FONE) {
-        if (ftContTotal < FT_MAX_CONTATOS && ftContNomeTemp[0]) {
-            snprintf(ftContatos[ftContTotal].nome, sizeof(ftContatos[0].nome), "%s", ftContNomeTemp);
-            snprintf(ftContatos[ftContTotal].fone, sizeof(ftContatos[0].fone), "%s", texto);
-            ftContTotal++;
-            ftContSel = ftContTotal - 1;
-            ftContatosSalvar();
-            ftAviso("Contato salvo.");
-        }
-        ftContNomeTemp[0] = 0;
-        return;
-    }
+    if (agImeResultado(modo, texto)) return;   // agenda e contatos (ft_agenda_contatos.h)
     if (modo == FT_IME_MSG_DE) {
         snprintf(ftMsgDeTemp, sizeof(ftMsgDeTemp), "%s", texto);
         ftImeAbrir(FT_IME_MSG_ASSUNTO, "Assunto da mensagem", "", 70);
@@ -3425,6 +3671,7 @@ static void ftEmpilharFerramentas(void) {
 }
 
 static void ftAbrirFerramenta(void) {
+    ftFocoAbas = false;
     if (ftSel == 0) {
         ftTela = FT_TELA_CALC;
         ftCalcAbrir();
@@ -3446,6 +3693,10 @@ static void ftAbrirFerramenta(void) {
         ftTela = FT_TELA_GRAVADOR;
         ftGravErro = 0;
         ftGravArquivo[0] = 0;
+        ftGravFoco = 0;
+        ftGravEnviarAberto = false;
+        hnEnvioAviso[0] = 0;
+        ftGravListar();
     }
     else if (ftSel == 4) {
         ftTela = FT_TELA_AFINADOR;
@@ -3454,8 +3705,7 @@ static void ftAbrirFerramenta(void) {
     }
     else if (ftSel == 5) {
         ftTela = FT_TELA_CONTATOS;
-        ftContatosCarregar();
-        ftContDetalhe = false;
+        ctAbrirTela();
     }
     else if (ftSel == 6) {
         ftTela = FT_TELA_CAIXA;
@@ -3482,9 +3732,15 @@ static void ftAbrirFerramenta(void) {
         ftEmpilharFerramentas();
         tempoAbrir();
     }
+    else if (ftSel == 11) {
+        ftTela = FT_TELA_AGENDA;
+        agAbrirTela();
+    }
 }
 
 // ---------------------------------------------------------------- controles
+static int ftRtUltimoQuadro = -100;   // último quadro desenhado em pé (celular); no PS4 fica sempre antigo
+extern int frameContadorGlobal;
 static bool ftControles(uint32_t botoes, uint32_t antigos, int32_t uId) {
     (void)uId;
     ftImeProcessar();
@@ -3494,8 +3750,9 @@ static bool ftControles(uint32_t botoes, uint32_t antigos, int32_t uId) {
     if (ftTela == FT_TELA_MENU) {
         if (novo & ORBIS_PAD_BUTTON_LEFT) ftSel = (ftSel + FT_TOTAL - 1) % FT_TOTAL;
         if (novo & ORBIS_PAD_BUTTON_RIGHT) ftSel = (ftSel + 1) % FT_TOTAL;
-        if (novo & ORBIS_PAD_BUTTON_UP) ftSel = (ftSel + FT_TOTAL - 5) % FT_TOTAL;
-        if (novo & ORBIS_PAD_BUTTON_DOWN) ftSel = (ftSel + 5) % FT_TOTAL;
+        int linha = frameContadorGlobal - ftRtUltimoQuadro <= 3 ? 1 : 5;   // em pé é uma lista; deitado, grade de 5
+        if (novo & ORBIS_PAD_BUTTON_UP) ftSel = (ftSel + FT_TOTAL - linha) % FT_TOTAL;
+        if (novo & ORBIS_PAD_BUTTON_DOWN) ftSel = (ftSel + linha) % FT_TOTAL;
         if (novo & ORBIS_PAD_BUTTON_CROSS) ftAbrirFerramenta();
         if (novo & ORBIS_PAD_BUTTON_CIRCLE) return true;
         return false;
@@ -3584,10 +3841,17 @@ static bool ftControles(uint32_t botoes, uint32_t antigos, int32_t uId) {
         }
         if (novo & ORBIS_PAD_BUTTON_R1) ftCalcTrocarRecurso(1);
         if (novo & ORBIS_PAD_BUTTON_L1) ftCalcTrocarRecurso(-1);
+        if (ftFocoAbas) {
+            if (novo & ORBIS_PAD_BUTTON_RIGHT) ftCalcTrocarRecurso(1);
+            if (novo & ORBIS_PAD_BUTTON_LEFT) ftCalcTrocarRecurso(-1);
+            if (novo & (ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_CROSS)) ftFocoAbas = false;
+            if (novo & ORBIS_PAD_BUTTON_CIRCLE) { ftFocoAbas = false; ftTela = FT_TELA_MENU; }
+            return false;
+        }
         if (ftCalcRecurso == 0) {
             if (novo & ORBIS_PAD_BUTTON_LEFT) ftCalcMover(0);
             if (novo & ORBIS_PAD_BUTTON_RIGHT) ftCalcMover(1);
-            if (novo & ORBIS_PAD_BUTTON_UP) ftCalcMover(2);
+            if ((novo & ORBIS_PAD_BUTTON_UP) && !ftCalcMover(2)) ftFocoAbas = true;   // já na fileira de cima
             if (novo & ORBIS_PAD_BUTTON_DOWN) ftCalcMover(3);
             if (novo & ORBIS_PAD_BUTTON_CROSS) ftCalcPressionar();
             if (novo & ORBIS_PAD_BUTTON_SQUARE) { ftCalcCientifica = !ftCalcCientifica; ftCalcBotao = 0; }
@@ -3596,6 +3860,7 @@ static bool ftControles(uint32_t botoes, uint32_t antigos, int32_t uId) {
             if (novo & ORBIS_PAD_BUTTON_R2) ftCalcTrocarCategoria(1);
             if (novo & ORBIS_PAD_BUTTON_L2) ftCalcTrocarCategoria(-1);
             int total = ftCalcCampoTotal(ftCalcCategoria);
+            if ((novo & ORBIS_PAD_BUTTON_UP) && (total <= 0 || ftCalcCampo == 0)) { ftFocoAbas = true; novo &= ~ORBIS_PAD_BUTTON_UP; }
             if (total > 0) {
                 if (novo & ORBIS_PAD_BUTTON_UP) ftCalcCampo = (ftCalcCampo + total - 1) % total;
                 if (novo & ORBIS_PAD_BUTTON_DOWN) ftCalcCampo = (ftCalcCampo + 1) % total;
@@ -3612,6 +3877,7 @@ static bool ftControles(uint32_t botoes, uint32_t antigos, int32_t uId) {
         else {
             int grupo = ftCalcRecurso == 4 ? 1 : 0;
             ftQuoteAbrir(grupo);
+            if ((novo & ORBIS_PAD_BUTTON_UP) && (ftQuoteTotal <= 0 || ftQuoteSel == 0)) { ftFocoAbas = true; novo &= ~ORBIS_PAD_BUTTON_UP; }
             if (ftQuoteTotal > 0) {
                 if (novo & ORBIS_PAD_BUTTON_UP) { ftQuoteSel = (ftQuoteSel + ftQuoteTotal - 1) % ftQuoteTotal; ftQuoteAtualizar(ftQuoteSel); }
                 if (novo & ORBIS_PAD_BUTTON_DOWN) { ftQuoteSel = (ftQuoteSel + 1) % ftQuoteTotal; ftQuoteAtualizar(ftQuoteSel); }
@@ -3656,6 +3922,15 @@ static bool ftControles(uint32_t botoes, uint32_t antigos, int32_t uId) {
     if (ftTela == FT_TELA_RELOGIO) {
         if (novo & ORBIS_PAD_BUTTON_L1) ftRelogioAba = (ftRelogioAba + 3) % 4;
         if (novo & ORBIS_PAD_BUTTON_R1) ftRelogioAba = (ftRelogioAba + 1) % 4;
+        if (ftFocoAbas) {
+            if (novo & ORBIS_PAD_BUTTON_RIGHT) ftRelogioAba = (ftRelogioAba + 1) % 4;
+            if (novo & ORBIS_PAD_BUTTON_LEFT) ftRelogioAba = (ftRelogioAba + 3) % 4;
+            if (novo & (ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_CROSS)) ftFocoAbas = false;
+            if (novo & ORBIS_PAD_BUTTON_CIRCLE) { ftFocoAbas = false; ftTela = FT_TELA_MENU; }
+            return false;
+        }
+        // Cima sobe para as abas (no timer, Cima muda o número; no alarme, só do primeiro da lista).
+        if ((novo & ORBIS_PAD_BUTTON_UP) && (ftRelogioAba <= 1 || (ftRelogioAba == 3 && ftAlarmeSel <= 0))) { ftFocoAbas = true; return false; }
         if (novo & ORBIS_PAD_BUTTON_CIRCLE) ftTela = FT_TELA_MENU;
         if (ftRelogioAba == 0) {
             // so mostra
@@ -3737,18 +4012,7 @@ static bool ftControles(uint32_t botoes, uint32_t antigos, int32_t uId) {
     }
 
     if (ftTela == FT_TELA_GRAVADOR) {
-        if (novo & ORBIS_PAD_BUTTON_CROSS) {
-            if (ftGravRodando) ftGravParar = true;
-            else ftGravIniciar();
-        }
-        if (novo & ORBIS_PAD_BUTTON_SQUARE) {
-            if (!ftGravRodando) {
-                ftGravContar();
-                if (ftGravTotal <= 0) ftAviso("Nenhuma gravacao para apagar.");
-                else ftAviso("Para apagar, use o Explorar de arquivos.");
-            }
-        }
-        if (novo & ORBIS_PAD_BUTTON_CIRCLE) ftTela = FT_TELA_MENU;
+        ftGravControles(novo);
         return false;
     }
 
@@ -3769,25 +4033,12 @@ static bool ftControles(uint32_t botoes, uint32_t antigos, int32_t uId) {
     }
 
     if (ftTela == FT_TELA_CONTATOS) {
-        if (novo & ORBIS_PAD_BUTTON_CIRCLE) {
-            if (ftContDetalhe) ftContDetalhe = false;
-            else ftTela = FT_TELA_MENU;
-            return false;
-        }
-        if (novo & ORBIS_PAD_BUTTON_CROSS) {
-            if (ftContTotal > 0) ftContDetalhe = !ftContDetalhe;
-            return false;
-        }
-        if (novo & ORBIS_PAD_BUTTON_UP) ftContSel = (ftContSel + ftContTotal - 1) % (ftContTotal > 0 ? ftContTotal : 1);
-        if (novo & ORBIS_PAD_BUTTON_DOWN) ftContSel = (ftContSel + 1) % (ftContTotal > 0 ? ftContTotal : 1);
-        if (novo & ORBIS_PAD_BUTTON_SQUARE) ftImeAbrir(FT_IME_CONTATO_NOME, "Nome do contato", "", 60);
-        if ((novo & ORBIS_PAD_BUTTON_TRIANGLE) && ftContTotal > 0) {
-            for (int i = ftContSel; i < ftContTotal - 1; i++) ftContatos[i] = ftContatos[i + 1];
-            ftContTotal--;
-            if (ftContSel >= ftContTotal) ftContSel = ftContTotal - 1;
-            if (ftContSel < 0) ftContSel = 0;
-            ftContatosSalvar();
-        }
+        if (ctControles(botoes, novo)) ftTela = FT_TELA_MENU;
+        return false;
+    }
+
+    if (ftTela == FT_TELA_AGENDA) {
+        if (agControles(botoes, novo)) ftTela = FT_TELA_MENU;
         return false;
     }
 
@@ -3823,9 +4074,16 @@ static bool ftControles(uint32_t botoes, uint32_t antigos, int32_t uId) {
     }
 
     if (ftTela == FT_TELA_QR) {
-        if (novo & ORBIS_PAD_BUTTON_CIRCLE) { ftTela = FT_TELA_MENU; return false; }
+        if (novo & ORBIS_PAD_BUTTON_CIRCLE) { ftFocoAbas = false; ftTela = FT_TELA_MENU; return false; }
         if (novo & ORBIS_PAD_BUTTON_L1) ftQrAba = (ftQrAba + 3) % 4;
         if (novo & ORBIS_PAD_BUTTON_R1) ftQrAba = (ftQrAba + 1) % 4;
+        if (ftFocoAbas) {
+            if (novo & ORBIS_PAD_BUTTON_RIGHT) ftQrAba = (ftQrAba + 1) % 4;
+            if (novo & ORBIS_PAD_BUTTON_LEFT) ftQrAba = (ftQrAba + 3) % 4;
+            if (novo & (ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_CROSS)) ftFocoAbas = false;
+            return false;
+        }
+        if (novo & ORBIS_PAD_BUTTON_UP) { ftFocoAbas = true; return false; }
         if (ftQrAba == 0 || ftQrAba == 2) {
             if (novo & ORBIS_PAD_BUTTON_CROSS) ftImeAbrir(FT_IME_QR_TEXTO, ftQrAba == 2 ? "Numeros do codigo de barras" : "Texto ou link do QR", ftQrTexto, 105);
         }
@@ -3854,7 +4112,8 @@ static void ftRender(uint32_t* p) {
         case FT_TELA_RELOGIO: ftDesenharRelogio(p); break;
         case FT_TELA_GRAVADOR: ftDesenharGravador(p); break;
         case FT_TELA_AFINADOR: ftDesenharAfinador(p); break;
-        case FT_TELA_CONTATOS: ftDesenharContatos(p); break;
+        case FT_TELA_CONTATOS: ctDesenhar(p); break;
+        case FT_TELA_AGENDA: agDesenhar(p); break;
         case FT_TELA_CAIXA: ftDesenharCaixa(p); break;
         case FT_TELA_TERMINAL: ftDesenharTerminal(p); break;
         case FT_TELA_QR: ftDesenharQr(p); break;
@@ -3879,3 +4138,1271 @@ static void ftAoVoltar(void) {
     ftAfinPararThread();
     ftTela = FT_TELA_MENU;
 }
+
+// ---------------------------------------------------------------- toque nas telas das Ferramentas
+// Alvos de toque registrados pelas telas em pé (painel 10 em diante; menu_grafico_layout.cpp chama aqui).
+// Devolve o botão a apertar: 0 nada, 1 X, 2 Bolinha, 3 Triângulo, 4 Quadrado, 5 Cima, 6 Baixo.
+static const char* ftRtTermCmds[] = { "", "help", "dir", "date", "ver", "cls" };   // atalhos do terminal em pé
+int hnToqueAlvoExtra(int painel, int indice) {
+    switch (painel) {
+        case 10: ftSel = indice; return 1;                                               // menu das Ferramentas
+        case 11: ftCalcBotao = indice; ftFocoAbas = false; return 1;                     // tecla da calculadora
+        case 12: {                                                                       // aba da calculadora
+            for (int k = 0; k < 5 && ftCalcRecurso != indice; k++) ftCalcTrocarRecurso(indice > ftCalcRecurso ? 1 : -1);
+            ftFocoAbas = false; return 0;
+        }
+        case 13: ftRelogioAba = indice; ftFocoAbas = false; return 0;                    // aba do relógio
+        case 14: if (!ftGravRodando && ftCapEstado == 0) { ftGravModo = indice; ftCapMsg[0] = 0; } ftGravFoco = 0; return 0;
+        case 15: ftGravFoco = 0; ftGravIcone = false; return indice == 0 ? 1 : 4;         // gravar/pausar ou parar
+        case 16: ftGravFoco = 1; ftGravIcone = false; ftGravSel = indice; return 1;       // abrir/tocar o arquivo
+        case 17: ftGravFoco = 1; ftGravSel = indice; ftGravEnviarAberto = true; ftGravEnviarSel = 0; return 0;
+        case 18: ftGravEnviarSel = indice; return 1;                                      // linha do menu do arquivo
+        case 19: return indice == 0 ? 1 : indice == 1 ? 4 : 3;                           // cronômetro/timer/alarme
+        case 20: ftTimerCampo = indice / 2; return indice % 2 == 0 ? 5 : 6;              // timer: + e -
+        case 21: ftAlarmeSel = indice; return 1;                                         // alarme: liga/desliga
+        // Códigos: 1 X, 2 Bolinha, 3 Triângulo, 4 Quadrado, 5 Cima, 6 Baixo, 7 Esquerda, 8 Direita, 9 L1, 10 R1, 11 L2, 12 R2.
+        case 22: return indice;                                                          // botão direto
+        case 23: ftAfinModo = indice; ftAfinMostrar = 0.0f; return 0;                    // afinador: modo
+        case 24: ftMsgSel = indice; ftMsgDetalhe = true; return 0;                       // caixa: abrir mensagem
+        case 25:                                                                         // caixa: nova, apagar, voltar
+            if (indice == 0) return 4;
+            ftMsgDetalhe = false;
+            return indice == 1 ? 3 : 0;
+        case 26:                                                                         // terminal
+            if (indice <= 0) return 1;
+            if (indice < (int)(sizeof(ftRtTermCmds) / sizeof(ftRtTermCmds[0]))) ftTermCmd(ftRtTermCmds[indice]);
+            return 0;
+        case 27: ftQrAba = indice; ftFocoAbas = false; return 0;                         // QR: aba
+        case 28: ftFocoAbas = false; if (indice >= 1) ftQrCampo = indice - 1; return 1;  // QR: campo de texto
+        case 29: if (ctMenuAberto || ctGer || ctVista != CT_VISTA_LISTA) return 0; ctSel = indice; return 1;
+        case 31: ctMenuSel = indice; return 1;                                           // contatos: menu
+        case 32: ctCampoSel = indice; return 1;                                          // contatos: linha do formulário
+        case 33: ctGerSel = indice; return 1;                                            // contatos: tags/campos
+        case 34: ctCampoSel = indice; return 3;                                          // contatos: limpar o campo
+        case 35:                                                                         // agenda: dia do calendário
+            if (agFoco == AG_FOCO_FORM || agMenuAberto) return 0;
+            if (agFoco == AG_FOCO_CAL && indice == agSelDia) return 1;
+            agSelDia = indice; agFoco = AG_FOCO_CAL; agListaSel = 0; return 0;
+        case 36: agFoco = AG_FOCO_LISTA; agListaSel = indice; return 1;                 // agenda: evento do dia
+        case 37: agMenuSel = indice; return 1;                                           // agenda: menu
+        case 38: case 39: case 40: case 41: case 51: {                                   // agenda: formulário
+            int campos[20]; int n = agCampos(campos);
+            int i = painel == 38 || painel == 51 ? indice : indice / 8, k = painel == 38 || painel == 51 ? 0 : indice % 8;
+            if (i < 0 || i >= n) return 0;
+            agCampo = i; agSub = k;
+            int c = campos[i];
+            bool temSub = agSubTotal(c) > 0 && c != AGF_NOTIF;
+            if (painel == 51) return 3;
+            if (painel == 38) return temSub || c == AGF_NOTIF || c == AGF_REP || c == AGF_COR || c == AGF_TIPO ? 0 : 1;
+            if (painel == 39) return c == AGF_NOTIF ? 1 : 0;
+            if (painel == 40) return temSub ? 1 : 8;
+            return temSub ? 4 : 7;
+        }
+        case 42: agForm.cor = indice; return 0;                                          // agenda: cor
+        case 43: agForm.tipo = indice; return 0;                                         // agenda: evento ou tarefa
+        case 44: ftCalcCampo = indice; ftFocoAbas = false; return 1;                     // calculadora: campo
+        case 45: ftCalcListaSel = indice; return 1;                                      // calculadora: unidade
+        case 47: ftQuoteSel = indice; ftFocoAbas = false; ftQuoteAtualizar(indice); return 0;   // cotação
+        case 48: ftQuotePeriodo = indice; ftQuoteAtualizar(ftQuoteSel); return 0;        // cotação: período
+        case 49: ftQuoteMenuSel = indice; return 1;                                      // cotação: menu
+        case 50:                                                                         // agenda: menu e hoje
+            agFoco = AG_FOCO_CAL; agListaSel = 0;
+            if (indice == 1) { agMenuAberto = true; agMenuSel = 0; }
+            else agIrParaHoje();
+            return 0;
+        default: return 0;
+    }
+}
+
+#ifdef HN_ANDROID
+// ---------------------------------------------------------------- celular em pé (menu_retrato.h)
+extern void hnRtIniciar(int W, int H);
+extern int hnRtE(float v);
+extern void hnRtRet(uint32_t* p, int x, int y, int w, int h, uint32_t cor, int raio);
+extern void hnRtTexto(uint32_t* p, const char* t, int tam, int x, int y, int maxW, uint32_t cor, bool centro);
+extern void hnRtLinha(uint32_t* p, float x0, float y0, float x1, float y1, int esp, uint32_t cor);
+extern void hnRtEscurecer(uint32_t* p);
+extern int hnRtCabecalho(uint32_t* p, const char* titulo, const char* sub);
+extern int hnRtRodape(uint32_t* p, const char* esq, const char* dir);
+extern void hnRtAviso(uint32_t* p, int y);
+extern void hnAlvoRegistrar(int x, int y, int w, int h, int indice, int painel);
+extern int frameContadorGlobal;
+extern int medirLarguraTexto(const char* texto, int tam);
+extern int remotoQrLado(const char* texto);
+#define RT_CARTAO 0xFF1C232Cu
+#define RT_SELEC 0xFF2F6FEDu
+#define RT_CINZA 0xFF9AA4B2u
+#define RT_BRANCO 0xFFF2F5F8u
+#define RT_BOTAO 0xFF232B36u
+
+// Telas que já têm a versão em pé.
+// O teclado do Android é uma janela por cima, então a tela continua em pé com ele aberto.
+// Ficam deitados só o calendário do período das cotações e o print da tela das cotações.
+bool ferramentasSuportaRetrato() {
+    switch (ftTela) {
+        case FT_TELA_MENU: case FT_TELA_GRAVADOR: case FT_TELA_RELOGIO: case FT_TELA_AFINADOR: case FT_TELA_CONTATOS:
+        case FT_TELA_AGENDA: case FT_TELA_CAIXA: case FT_TELA_TERMINAL: case FT_TELA_QR: return true;
+        case FT_TELA_CALC: return !(ftCalcRecurso >= 3 && (ftQuoteCalAberto || ftQuotePrintPendente));
+        default: return false;
+    }
+}
+
+// Botão grande arredondado com texto no meio, registrado para toque.
+static void ftRtBotao(uint32_t* p, int x, int y, int w, int h, const char* texto, uint32_t cor, int painel, int indice, int tam = 0) {
+    hnRtRet(p, x, y, w, h, cor, hnRtE(24));
+    if (!tam) tam = hnRtE(40);
+    hnRtTexto(p, texto, tam, x, y + (h - tam) / 2 - hnRtE(4), w, RT_BRANCO, true);
+    hnAlvoRegistrar(x, y, w, h, indice, painel);
+}
+// Fileira de abas (chips); a ativa em azul.
+static int ftRtAbas(uint32_t* p, int W, int y, const char* const* nomes, int n, int ativa, int painel) {
+    int mx = hnRtE(28), gap = hnRtE(12), h = hnRtE(86);
+    int w = (W - 2 * mx - (n - 1) * gap) / n;
+    int tam = n > 4 ? hnRtE(26) : hnRtE(32);
+    for (int i = 0; i < n; i++) ftRtBotao(p, mx + i * (w + gap), y, w, h, nomes[i], i == ativa ? RT_SELEC : RT_BOTAO, painel, i, tam);
+    return y + h + hnRtE(24);
+}
+
+static void ftRtMenu(uint32_t* p, int W, int H) {
+    static const char* nomes[FT_TOTAL] = { "Calculadora", "Bloco de notas", "Relógio", "Gravador", "Afinador", "Contatos",
+                                           "Caixa de entrada", "Terminal", "IA / Gemini", "QR e códigos", "Previsão do tempo", "Agenda" };
+    static const char* descr[FT_TOTAL] = { "Científica, conversões, cotações e ações", "Editar e salvar texto", "Hora, cronômetro, timer e alarme",
+                                           "Áudio, câmera, foto, tela e print", "Afine violão e instrumentos", "Tags, campos e ordem",
+                                           "Mensagens recebidas", "Comandos do Hyper Neiva", "Perguntas, voz e imagens",
+                                           "QR, WhatsApp e barras", "Abrir a previsão do tempo", "Eventos, tarefas e lembretes" };
+    int hh = hnRtCabecalho(p, "Ferramentas", NULL);
+    int fy = hnRtRodape(p, NULL, "Voltar");
+    int topo = hh + hnRtE(20), ih = hnRtE(160), gap = hnRtE(14), mx = hnRtE(28);
+    int vis = (fy - hnRtE(16) - topo + gap) / (ih + gap); if (vis < 1) vis = 1;
+    static int off = 0;
+    if (ftSel < off) off = ftSel;
+    if (ftSel >= off + vis) off = ftSel - vis + 1;
+    if (off > FT_TOTAL - vis) off = FT_TOTAL - vis;
+    if (off < 0) off = 0;
+    for (int k = 0; k < vis && off + k < FT_TOTAL; k++) {
+        int i = off + k, y = topo + k * (ih + gap);
+        bool s = i == ftSel;
+        hnRtRet(p, mx, y, W - 2 * mx, ih, s ? RT_SELEC : RT_CARTAO, hnRtE(26));
+        hnRtTexto(p, nomes[i], hnRtE(46), mx + hnRtE(36), y + hnRtE(28), W - 2 * mx - hnRtE(110), RT_BRANCO, false);
+        hnRtTexto(p, descr[i], hnRtE(30), mx + hnRtE(36), y + hnRtE(96), W - 2 * mx - hnRtE(110), s ? 0xFFDDE6FFu : RT_CINZA, false);
+        float cx = W - mx - hnRtE(46), cy = y + ih / 2.0f, t = hnRtE(16);
+        hnRtLinha(p, cx - t * 0.5f, cy - t, cx + t * 0.5f, cy, hnRtE(7), s ? RT_BRANCO : RT_CINZA);
+        hnRtLinha(p, cx + t * 0.5f, cy, cx - t * 0.5f, cy + t, hnRtE(7), s ? RT_BRANCO : RT_CINZA);
+        hnAlvoRegistrar(mx, y, W - 2 * mx, ih, i, 10);
+    }
+    hnRtAviso(p, fy);
+}
+
+static void ftRtGravador(uint32_t* p, int W, int H) {
+    if (ftSegundos() - ftGravListadoEm > 1.0) ftGravListar();
+    int hh = hnRtCabecalho(p, "Gravador", NULL);
+    int fy = hnRtRodape(p, NULL, "Voltar");
+    int mx = hnRtE(28), gap = hnRtE(14), y = hh + hnRtE(20);
+    bool audio = ftGravModo == 0;
+    bool gravando = audio ? ftGravRodando : ftGravCapturando();
+    bool pausado = audio ? ftGravPausado : ftCapEstado == 2;
+    bool ocupado = ftGravRodando || ftGravCapturando();
+    // Modos: 2 fileiras de 3.
+    static const char* modos[FT_GRAV_MODOS] = { "Áudio", "Câmera", "Foto", "Tela", "Print", "Tela+câmera" };
+    int cw = (W - 2 * mx - 2 * gap) / 3, ch = hnRtE(92);
+    for (int i = 0; i < FT_GRAV_MODOS; i++) {
+        int x = mx + (i % 3) * (cw + gap), yy = y + (i / 3) * (ch + gap);
+        uint32_t cor = i == ftGravModo ? RT_SELEC : ocupado ? 0xFF1A2028u : RT_BOTAO;
+        ftRtBotao(p, x, yy, cw, ch, modos[i], cor, 14, i, hnRtE(32));
+    }
+    y += 2 * (ch + gap) + hnRtE(10);
+    // Estado e tempo
+    const char* estado = gravando ? (!audio && ftCapEstado == 3 ? "AGUARDANDO" : pausado ? "PAUSADO" : "GRAVANDO") : (audio && ftGravErro ? "ERRO" : "PRONTO");
+    uint32_t corEstado = gravando ? (pausado || ftCapEstado == 3 ? FT_COR_AMARELO : FT_COR_VERMELHO) : (audio && ftGravErro ? FT_COR_VERMELHO : FT_COR_VERDE);
+    hnRtTexto(p, estado, hnRtE(38), mx, y, W - 2 * mx, corEstado, false);
+    if (ftGravModo != 2 && ftGravModo != 4) {
+        char tempo[32]; ftHorario(audio ? ftGravSegundos : ftCapSegundos(), tempo, sizeof(tempo), false);
+        hnRtTexto(p, tempo, hnRtE(72), mx, y + hnRtE(48), W - 2 * mx, RT_BRANCO, true);
+        y += hnRtE(140);
+    }
+    else y += hnRtE(60);
+    // Prévia da câmera
+    if (ftGravModo == 1 || ftGravModo == 2 || ftGravModo == 5) {
+        int pw = W - 2 * mx, ph = pw * 9 / 16;
+        if (ph > (fy - y) / 2) { ph = (fy - y) / 2; pw = ph * 16 / 9; }
+        int px = (W - pw) / 2;
+        hnRtRet(p, px, y, pw, ph, 0xFF000000u, 0);
+        if (!hnPlatTemCamera()) hnRtTexto(p, "Nenhuma câmera neste aparelho", hnRtE(32), px, y + ph / 2 - hnRtE(20), pw, RT_CINZA, true);
+        ftRtPrevia[0] = px; ftRtPrevia[1] = y; ftRtPrevia[2] = pw; ftRtPrevia[3] = ph; ftRtPreviaQuadro = frameContadorGlobal;
+        y += ph + hnRtE(18);
+    }
+    // Botões de ação
+    bool aguardando = !audio && ftCapEstado == 3;
+    const char* xAcao = aguardando ? "Confirme na janela do sistema" : ftGravModo == 2 ? "Tirar foto" : ftGravModo == 4 ? "Tirar print" :
+                        gravando ? (pausado ? "Continuar" : "Pausar") : "Gravar";
+    bool comParar = gravando && !aguardando && ftGravModo != 2 && ftGravModo != 4;
+    int bh = hnRtE(116);
+    if (comParar) {
+        int bw = (W - 2 * mx - gap) / 2;
+        ftRtBotao(p, mx, y, bw, bh, xAcao, RT_SELEC, 15, 0);
+        ftRtBotao(p, mx + bw + gap, y, bw, bh, "Parar e salvar", 0xFF7A2E3Au, 15, 1);
+    }
+    else ftRtBotao(p, mx, y, W - 2 * mx, bh, xAcao, gravando ? RT_SELEC : 0xFFB3283Bu, 15, 0);
+    y += bh + hnRtE(14);
+    const char* aviso = !audio && ftCapMsg[0] ? ftCapMsg : hnEnvioAviso[0] ? hnEnvioAviso : NULL;
+    if (audio && ftGravErro) aviso = "Microfone não encontrado.";
+    if (aviso) { hnRtTexto(p, aviso, hnRtE(28), mx, y, W - 2 * mx, FT_COR_AMARELO, false); y += hnRtE(44); }
+    // Arquivos
+    char titulo[48]; snprintf(titulo, sizeof(titulo), "Arquivos (%d)", ftGravN);
+    hnRtTexto(p, titulo, hnRtE(36), mx, y, W - 2 * mx, RT_CINZA, false);
+    y += hnRtE(56);
+    int ih = hnRtE(120), vis = (fy - hnRtE(10) - y + gap) / (ih + gap);
+    static int off = 0;
+    if (ftGravSel < off) off = ftGravSel;
+    if (vis > 0 && ftGravSel >= off + vis) off = ftGravSel - vis + 1;
+    if (off > ftGravN - vis) off = ftGravN - vis;
+    if (off < 0) off = 0;
+    if (ftGravN == 0) hnRtTexto(p, "Nada gravado ainda.", hnRtE(32), mx, y + hnRtE(10), W - 2 * mx, RT_CINZA, false);
+    for (int k = 0; k < vis && off + k < ftGravN; k++) {
+        int i = off + k, yy = y + k * (ih + gap);
+        bool s = ftGravFoco == 1 && i == ftGravSel;
+        char c[300]; ftGravCaminho(i, c, sizeof(c));
+        bool tocando = ftGravEstaTocando(c);
+        hnRtRet(p, mx, yy, W - 2 * mx, ih, s ? RT_SELEC : RT_CARTAO, hnRtE(22));
+        char rot[64]; ftGravRotulo(ftGravNomes[i], rot, sizeof(rot));
+        hnRtTexto(p, rot, hnRtE(36), mx + hnRtE(28), yy + hnRtE(18), W - 2 * mx - hnRtE(170), RT_BRANCO, false);
+        char info[64];
+        long seg = ftGravTam[i] > 44 ? (ftGravTam[i] - 44) / 32000 : 0;
+        if (ftGravExt(ftGravNomes[i], ".wav")) snprintf(info, sizeof(info), "%ld:%02ld   %.1f MB%s", seg / 60, seg % 60, ftGravTam[i] / 1048576.0, tocando ? "   tocando" : "");
+        else snprintf(info, sizeof(info), "%.1f MB", ftGravTam[i] / 1048576.0);
+        hnRtTexto(p, info, hnRtE(28), mx + hnRtE(28), yy + hnRtE(70), W - 2 * mx - hnRtE(170), tocando ? FT_COR_VERDE : RT_CINZA, false);
+        hnAlvoRegistrar(mx, yy, W - 2 * mx - hnRtE(130), ih, i, 16);
+        int bx = W - mx - hnRtE(120);   // botão de opções (três pontos)
+        hnRtRet(p, bx, yy + hnRtE(14), hnRtE(104), ih - hnRtE(28), RT_BOTAO, hnRtE(18));
+        for (int d = -1; d <= 1; d++) hnRtRet(p, bx + hnRtE(44), yy + ih / 2 - hnRtE(6) + d * hnRtE(22), hnRtE(14), hnRtE(14), RT_BRANCO, hnRtE(7));
+        hnAlvoRegistrar(bx, yy, W - mx - bx, ih, i, 17);
+    }
+    hnRtAviso(p, fy);
+    // Menu do arquivo, vindo de baixo
+    if (ftGravEnviarAberto && ftGravSel < ftGravN) {
+        hnRtEscurecer(p);
+        hnAlvoRegistrar(0, 0, W, H, 0, 3);
+        char c[300]; ftGravCaminho(ftGravSel, c, sizeof(c));
+        const char* ops[FT_GRAV_OPCOES] = { !ftGravExt(c, ".wav") ? "Abrir" : ftGravEstaTocando(c) ? "Parar" : "Tocar", "Enviar para o Telegram",
+                                           "Enviar para o Dropbox", "Enviar para o Google Drive", "Apagar", "Cancelar" };
+        int lh = hnRtE(118), sh = hnRtE(140) + FT_GRAV_OPCOES * lh, sy = H - sh;
+        hnRtRet(p, 0, sy, W, sh + hnRtE(30), 0xFF1A2029u, hnRtE(30));
+        char rot[64]; ftGravRotulo(ftGravNomes[ftGravSel], rot, sizeof(rot));
+        hnRtTexto(p, rot, hnRtE(40), mx + hnRtE(10), sy + hnRtE(40), W - 2 * mx, RT_BRANCO, false);
+        hnAlvoRegistrar(0, sy, W, sh, 0, 5);
+        for (int i = 0; i < FT_GRAV_OPCOES; i++) {
+            int yy = sy + hnRtE(118) + i * lh;
+            bool s = i == ftGravEnviarSel;
+            hnRtRet(p, mx, yy, W - 2 * mx, lh - hnRtE(12), s ? RT_SELEC : RT_CARTAO, hnRtE(22));
+            hnRtTexto(p, ops[i], hnRtE(38), mx + hnRtE(34), yy + hnRtE(32), W - 2 * mx - hnRtE(68), i == 4 ? 0xFFFF7A7Au : RT_BRANCO, false);
+            hnAlvoRegistrar(mx, yy, W - 2 * mx, lh - hnRtE(12), i, 18);
+        }
+    }
+}
+
+static void ftRtRelogio(uint32_t* p, int W, int H) {
+    ftRelogioAtualizar();
+    int hh = hnRtCabecalho(p, "Relógio", NULL);
+    int fy = hnRtRodape(p, NULL, "Voltar");
+    int mx = hnRtE(28), gap = hnRtE(14);
+    static const char* abas[4] = { "Relógio", "Cronômetro", "Timer", "Alarme" };
+    int y = ftRtAbas(p, W, hh + hnRtE(20), abas, 4, ftRelogioAba, 13);
+    struct tm t; ftDataHora(&t);
+    int bh = hnRtE(116);
+    if (ftRelogioAba == 0) {
+        char hora[32], data[64];
+        snprintf(hora, sizeof(hora), "%02d:%02d:%02d", t.tm_hour, t.tm_min, t.tm_sec);
+        static const char* dias[] = { "Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado" };
+        snprintf(data, sizeof(data), "%s, %02d/%02d/%04d", dias[t.tm_wday], t.tm_mday, t.tm_mon + 1, t.tm_year + 1900);
+        hnRtTexto(p, hora, hnRtE(150), 0, y + hnRtE(40), W, RT_BRANCO, true);
+        hnRtTexto(p, data, hnRtE(40), 0, y + hnRtE(230), W, RT_CINZA, true);
+        ftDesenharCalendario(p, &t, (W - 7 * 52) / 2, y + hnRtE(330));
+    }
+    else if (ftRelogioAba == 1) {
+        char tempo[48]; ftHorario(ftCronoTempo(), tempo, sizeof(tempo), true);
+        hnRtTexto(p, tempo, hnRtE(120), 0, y + hnRtE(40), W, ftCronoRodando ? FT_COR_VERDE : RT_BRANCO, true);
+        y += hnRtE(220);
+        int bw = (W - 2 * mx - 2 * gap) / 3;
+        ftRtBotao(p, mx, y, bw, bh, ftCronoRodando ? "Parar" : "Iniciar", RT_SELEC, 19, 0);
+        ftRtBotao(p, mx + bw + gap, y, bw, bh, "Volta", RT_BOTAO, 19, 2);
+        ftRtBotao(p, mx + 2 * (bw + gap), y, bw, bh, "Zerar", RT_BOTAO, 19, 1);
+        y += bh + hnRtE(30);
+        for (int i = 0; i < ftCronoTotalVoltas; i++) {
+            char linha[64], texto[96]; ftHorario(ftCronoVoltas[i], linha, sizeof(linha), true);
+            snprintf(texto, sizeof(texto), "Volta %d     %s", i + 1, linha);
+            hnRtTexto(p, texto, hnRtE(40), mx + hnRtE(20), y + i * hnRtE(64), W - 2 * mx, RT_BRANCO, false);
+        }
+    }
+    else if (ftRelogioAba == 2) {
+        char tempo[48];
+        double total = ftTimerH * 3600.0 + ftTimerM * 60.0 + ftTimerS;
+        ftHorario(ftTimerRodando || ftTimerRestante > 0.0 ? ftTimerRestante : total, tempo, sizeof(tempo), true);
+        hnRtTexto(p, tempo, hnRtE(110), 0, y + hnRtE(30), W, ftTimerRodando ? FT_COR_AMARELO : RT_BRANCO, true);
+        hnRtTexto(p, ftTimerConcluido ? "Tempo esgotado!" : ftTimerRodando ? "Contando" : "Pronto", hnRtE(36), 0, y + hnRtE(170), W,
+                  ftTimerConcluido ? FT_COR_VERMELHO : RT_CINZA, true);
+        y += hnRtE(240);
+        // Horas, minutos e segundos, cada um com + em cima e - embaixo.
+        int cw = (W - 2 * mx - 2 * gap) / 3;
+        int vals[3] = { ftTimerH, ftTimerM, ftTimerS };
+        static const char* rot[3] = { "horas", "min", "seg" };
+        for (int c = 0; c < 3; c++) {
+            int x = mx + c * (cw + gap);
+            ftRtBotao(p, x, y, cw, hnRtE(96), "+", RT_BOTAO, 20, c * 2, hnRtE(56));
+            char v[8]; snprintf(v, sizeof(v), "%02d", vals[c]);
+            hnRtRet(p, x, y + hnRtE(108), cw, hnRtE(130), c == ftTimerCampo ? 0xFF1E3550u : RT_CARTAO, hnRtE(20));
+            hnRtTexto(p, v, hnRtE(80), x, y + hnRtE(122), cw, RT_BRANCO, true);
+            hnRtTexto(p, rot[c], hnRtE(26), x, y + hnRtE(206), cw, RT_CINZA, true);
+            ftRtBotao(p, x, y + hnRtE(250), cw, hnRtE(96), "-", RT_BOTAO, 20, c * 2 + 1, hnRtE(56));
+        }
+        y += hnRtE(370);
+        int bw = (W - 2 * mx - gap) / 2;
+        ftRtBotao(p, mx, y, bw, bh, ftTimerRodando ? "Pausar" : "Iniciar", RT_SELEC, 19, 0);
+        ftRtBotao(p, mx + bw + gap, y, bw, bh, "Zerar", RT_BOTAO, 19, 1);
+    }
+    else {
+        int ih = hnRtE(130);
+        int vis = (fy - bh - hnRtE(50) - y) / (ih + gap); if (vis < 1) vis = 1;
+        static int off = 0;
+        if (ftAlarmeSel < off) off = ftAlarmeSel;
+        if (ftAlarmeSel >= off + vis) off = ftAlarmeSel - vis + 1;
+        if (off < 0) off = 0;
+        for (int k = 0; k < vis && off + k < ftAlarmeTotal; k++) {
+            int i = off + k, yy = y + k * (ih + gap);
+            bool s = i == ftAlarmeSel;
+            hnRtRet(p, mx, yy, W - 2 * mx, ih, s ? 0xFF1E3550u : RT_CARTAO, hnRtE(24));
+            char h[16]; snprintf(h, sizeof(h), "%02d:%02d", ftAlarmes[i].hora, ftAlarmes[i].minuto);
+            hnRtTexto(p, h, hnRtE(64), mx + hnRtE(34), yy + hnRtE(28), W / 2, ftAlarmes[i].ligado ? RT_BRANCO : RT_CINZA, false);
+            // chave liga/desliga
+            int sw = hnRtE(130), sx = W - mx - sw - hnRtE(30), sy = yy + (ih - hnRtE(64)) / 2;
+            hnRtRet(p, sx, sy, sw, hnRtE(64), ftAlarmes[i].ligado ? FT_COR_VERDE : 0xFF3A4452u, hnRtE(32));
+            hnRtRet(p, ftAlarmes[i].ligado ? sx + sw - hnRtE(60) : sx + hnRtE(4), sy + hnRtE(4), hnRtE(56), hnRtE(56), RT_BRANCO, hnRtE(28));
+            hnAlvoRegistrar(mx, yy, W - 2 * mx, ih, i, 21);
+        }
+        int by = fy - bh - hnRtE(24), bw = (W - 2 * mx - gap) / 2;
+        ftRtBotao(p, mx, by, bw, bh, "Novo (hora do timer)", RT_BOTAO, 19, 1, hnRtE(32));
+        ftRtBotao(p, mx + bw + gap, by, bw, bh, "Apagar", 0xFF7A2E3Au, 19, 2);
+    }
+    if (ftAlarmeFlash > 0.0f) {
+        hnRtRet(p, 0, hh, W, hnRtE(90), 0xFFB3283Bu, 0);
+        hnRtTexto(p, "Alarme tocando", hnRtE(40), 0, hh + hnRtE(22), W, RT_BRANCO, true);
+    }
+    hnRtAviso(p, fy);
+}
+
+// ---------------------------------------------------------------- peças comuns das telas em pé
+// Quebra o texto em linhas que cabem em maxW (sem cortar letra acentuada). Devolve quantas linhas.
+static int ftRtQuebrar(const char* t, int tam, int maxW, char saida[][160], int maxLinhas) {
+    int total = 0;
+    const char* s = t ? t : "";
+    while (*s && total < maxLinhas) {
+        while (*s == ' ') s++;
+        if (!*s) break;
+        char buf[160]; int n = 0, ultimoEspaco = -1;
+        const char* q = s;
+        while (*q && *q != '\n' && n < 150) {
+            int ini = n;
+            buf[n++] = *q++;
+            while (*q && (*q & 0xC0) == 0x80 && n < 158) buf[n++] = *q++;   // resto da letra UTF-8
+            buf[n] = 0;
+            if (ini > 0 && medirLarguraTexto(buf, tam) > maxW) { n = ini; q = s + ini; break; }
+            if (buf[ini] == ' ') ultimoEspaco = ini;
+        }
+        buf[n] = 0;
+        if (*q && *q != '\n' && ultimoEspaco > 0) { buf[ultimoEspaco] = 0; q = s + ultimoEspaco + 1; }
+        snprintf(saida[total++], 160, "%s", buf);
+        if (*q == '\n') q++;
+        s = q;
+    }
+    return total;
+}
+static int ftRtParagrafo(uint32_t* p, const char* t, int tam, int x, int y, int maxW, uint32_t cor, int maxLinhas) {
+    char linhas[24][160];
+    if (maxLinhas > 24) maxLinhas = 24;
+    if (maxLinhas < 1) return 0;
+    int n = ftRtQuebrar(t, tam, maxW, linhas, maxLinhas);
+    for (int i = 0; i < n; i++) hnRtTexto(p, linhas[i], tam, x, y + i * (tam * 13 / 10), maxW, cor, false);
+    return n;
+}
+// Cartão de campo: rótulo pequeno em cima e o valor embaixo (tocar = editar).
+static void ftRtCampo(uint32_t* p, int x, int y, int w, int h, const char* rotulo, const char* valor, bool sel, int painel, int indice) {
+    hnRtRet(p, x, y, w, h, sel ? 0xFF1E3550u : RT_CARTAO, hnRtE(22));
+    hnRtTexto(p, rotulo, hnRtE(28), x + hnRtE(28), y + hnRtE(18), w - hnRtE(56), sel ? 0xFF8FB8FFu : RT_CINZA, false);
+    bool vazio = !valor || !valor[0];
+    hnRtTexto(p, vazio ? "-" : valor, hnRtE(40), x + hnRtE(28), y + h - hnRtE(72), w - hnRtE(56), vazio ? RT_CINZA : RT_BRANCO, false);
+    hnAlvoRegistrar(x, y, w, h, indice, painel);
+}
+// Botãozinho "x" para limpar um campo (desenhado por cima do cartão).
+static void ftRtLimpar(uint32_t* p, int x, int y, int h, int painel, int indice) {
+    int s = hnRtE(76), bx = x - s - hnRtE(16), by = y + (h - s) / 2;
+    hnRtRet(p, bx, by, s, s, RT_BOTAO, s / 2);
+    float cx = bx + s / 2.0f, cy = by + s / 2.0f, t = hnRtE(14);
+    hnRtLinha(p, cx - t, cy - t, cx + t, cy + t, hnRtE(5), RT_CINZA);
+    hnRtLinha(p, cx - t, cy + t, cx + t, cy - t, hnRtE(5), RT_CINZA);
+    hnAlvoRegistrar(bx - hnRtE(10), y, s + hnRtE(26), h, indice, painel);
+}
+// Folha vinda de baixo com título e linhas. Tocar fora = Bolinha. Devolve o y logo abaixo das linhas.
+static int ftRtFolha(uint32_t* p, int W, int H, const char* titulo, const char* const* itens, int n, int sel, int painel, int vermelho, int extraH = 0) {
+    hnRtEscurecer(p);
+    hnAlvoRegistrar(0, 0, W, H, 0, 3);
+    int mx = hnRtE(28), lh = hnRtE(118);
+    int maxVis = (H * 3 / 4 - hnRtE(160) - extraH) / lh; if (maxVis < 3) maxVis = 3;
+    int vis = n < maxVis ? n : maxVis;
+    static int off = 0;
+    if (sel >= 0 && sel < off) off = sel;
+    if (sel >= off + vis) off = sel - vis + 1;
+    if (off > n - vis) off = n - vis;
+    if (off < 0) off = 0;
+    int sh = hnRtE(140) + vis * lh + extraH + hnRtE(20), sy = H - sh;
+    hnRtRet(p, 0, sy, W, sh + hnRtE(30), 0xFF1A2029u, hnRtE(30));
+    hnAlvoRegistrar(0, sy, W, sh, 0, 5);
+    hnRtTexto(p, titulo, hnRtE(40), mx + hnRtE(10), sy + hnRtE(40), W - 2 * mx, RT_BRANCO, false);
+    for (int k = 0; k < vis; k++) {
+        int i = off + k, yy = sy + hnRtE(118) + k * lh;
+        bool s = i == sel;
+        hnRtRet(p, mx, yy, W - 2 * mx, lh - hnRtE(12), s ? RT_SELEC : RT_CARTAO, hnRtE(22));
+        hnRtTexto(p, itens[i], hnRtE(36), mx + hnRtE(34), yy + hnRtE(32), W - 2 * mx - hnRtE(68), i == vermelho ? 0xFFFF7A7Au : RT_BRANCO, false);
+        hnAlvoRegistrar(mx, yy, W - 2 * mx, lh - hnRtE(12), i, painel);
+    }
+    return sy + hnRtE(118) + vis * lh;
+}
+// Rodapé com Salvar (R2) e Cancelar (Bolinha).
+static int ftRtRodapeSalvar(uint32_t* p, int W, int H) {
+    int fy = hnRtRodape(p, "Salvar", "Cancelar");
+    int fh = H - fy, bh = hnRtE(100), by = fy + (fh - bh) / 2, bw = (W - hnRtE(28) * 3) / 2;
+    hnAlvoRegistrar(hnRtE(28), by, bw, bh, 12, 22);
+    return fy;
+}
+// Rolagem por linhas de altura variável: primeira linha visível para a selecionada caber.
+static int ftRtInicioVisivel(int* ini, const int* alturas, int n, int sel, int espaco) {
+    if (sel < 0) sel = 0;
+    if (*ini > sel) *ini = sel;
+    if (*ini >= n) *ini = n - 1;
+    if (*ini < 0) *ini = 0;
+    for (;;) {
+        int soma = 0;
+        for (int i = *ini; i <= sel && i < n; i++) soma += alturas[i];
+        if (soma <= espaco || *ini >= sel) break;
+        (*ini)++;
+    }
+    return *ini;
+}
+
+// Formulários em pé (contato, evento): arrastar rola a tela; a seleção só puxa a rolagem quando muda.
+static int ftRtFormIni = 0, ftRtFormSelAnt = -1, ftRtFormN = 0, ftRtFormDono = 0, ftRtFormQuadro = -100;
+static int ftRtFormRolagem(int dono, const int* alturas, int n, int sel, int espaco) {
+    if (dono != ftRtFormDono || frameContadorGlobal - ftRtFormQuadro > 3) { ftRtFormIni = 0; ftRtFormSelAnt = -1; ftRtFormDono = dono; }
+    ftRtFormN = n; ftRtFormQuadro = frameContadorGlobal;
+    if (sel != ftRtFormSelAnt) { ftRtInicioVisivel(&ftRtFormIni, alturas, n, sel, espaco); ftRtFormSelAnt = sel; }
+    int maxIni = n - 1, soma = 0;   // não passa do ponto em que a última linha encosta embaixo
+    while (maxIni >= 0 && soma + alturas[maxIni] <= espaco) soma += alturas[maxIni--];
+    maxIni++;
+    if (ftRtFormIni > maxIni) ftRtFormIni = maxIni;
+    if (ftRtFormIni < 0) ftRtFormIni = 0;
+    return ftRtFormIni;
+}
+// Chamado pelo arrasto (controles_tela.h). Em pé, arrastar rola os formulários e anda nas listas parando
+// nas pontas (o controle dá a volta na lista; no arrasto isso confundia). Devolve true se usou o passo.
+static void ftRtPasso(int* sel, int passo, int total) {
+    if (total <= 0) return;
+    *sel += passo;
+    if (*sel > total - 1) *sel = total - 1;
+    if (*sel < 0) *sel = 0;
+}
+bool hnFerramentasRolar(int passo) {
+    if (menuAtual != MENU_FERRAMENTAS || frameContadorGlobal - ftRtUltimoQuadro > 3 || ftImeAberto) return false;
+    bool form = frameContadorGlobal - ftRtFormQuadro <= 3;
+    switch (ftTela) {
+    case FT_TELA_MENU: ftRtPasso(&ftSel, passo, FT_TOTAL); return true;
+    case FT_TELA_CAIXA: if (ftMsgDetalhe) return false; ftRtPasso(&ftMsgSel, passo, ftMsgTotal); return true;
+    case FT_TELA_CONTATOS:
+        if (ctGer) ftRtPasso(&ctGerSel, passo, (ctGer == 1 ? ctTagTotal : ctCampoTotal) + 1);
+        else if (form) { ftRtFormIni += passo; ftRtPasso(&ftRtFormIni, 0, ftRtFormN); }
+        else if (ctMenuAberto) ftRtPasso(&ctMenuSel, passo, 6);
+        else ftRtPasso(&ctSel, passo, ctOrdTotal);
+        return true;
+    case FT_TELA_AGENDA:
+        if (form) { ftRtFormIni += passo; ftRtPasso(&ftRtFormIni, 0, ftRtFormN); return true; }
+        if (agMenuAberto) { ftRtPasso(&agMenuSel, passo, 5); return true; }
+        if (agFoco == AG_FOCO_LISTA) { int l[64]; ftRtPasso(&agListaSel, passo, agEventosDoDia(agSelDia, agSelMes, agSelAno, l, 64)); return true; }
+        return false;   // calendário: Cima/Baixo anda de semana em semana
+    case FT_TELA_CALC:
+        if (ftCalcRecurso == 0 || ftFocoAbas) return false;
+        if (ftCalcRecurso <= 2) {
+            if (ftCalcListaAberta) ftRtPasso(&ftCalcListaSel, passo, ftCalcUnidadeTotal(ftCalcCategoria));
+            else ftRtPasso(&ftCalcCampo, passo, ftCalcCampoTotal(ftCalcCategoria));
+            return true;
+        }
+        if (ftQuoteCalAberto) return false;
+        if (ftQuoteMenu == FT_QMENU_COPIAR) ftRtPasso(&ftQuoteMenuSel, passo, 4);
+        else if (ftQuoteMenu == FT_QMENU_OPCOES) ftRtPasso(&ftQuoteMenuSel, passo, 6);
+        else if (ftQuoteMenu == FT_QMENU_BUSCA) ftRtPasso(&ftQuoteMenuSel, passo, ftQuoteBuscaTotal);
+        else ftRtPasso(&ftQuoteSel, passo, ftQuoteTotal);   // sem baixar a cada passo; tocar no item atualiza
+        return true;
+    default: return false;
+    }
+}
+
+// ---------------------------------------------------------------- afinador
+static void ftRtAfinador(uint32_t* p, int W, int H) {
+    int hh = hnRtCabecalho(p, "Afinador", "Referência A4 = 440 Hz");
+    int fy = hnRtRodape(p, NULL, "Voltar");
+    int mx = hnRtE(28), gap = hnRtE(14), aw = W - 2 * mx;
+    static const char* modos[2] = { "Cromático", "Violão" };
+    int y = ftRtAbas(p, W, hh + hnRtE(20), modos, 2, ftAfinModo, 23);
+
+    char notaGrande[16] = "--", notaPt[24] = "", freqTxt[64] = "Sem leitura", centsTxt[32] = "", estado[40] = "Ouvindo";
+    uint32_t corNota = RT_CINZA, corEstado = 0xFF7FB2FFu;
+    float cents = 0.0f, freq = ftAfinFreq;
+    int cordaAtual = -1;
+    if (ftAfinSinal && freq > 0.0f) {
+        ftAfinMostrar = ftAfinMostrar <= 0.0f ? freq : ftAfinMostrar * 0.82f + freq * 0.18f;
+        freq = ftAfinMostrar;
+        float alvo = 440.0f;
+        if (ftAfinModo == 1) {
+            float melhor = 1e9f;
+            for (int i = 0; i < 6; i++) {
+                float c = (float)fabs(1200.0 * log((double)freq / (double)ftAfinCordasFreq[i]) / log(2.0));
+                if (c < melhor) { melhor = c; cordaAtual = i; }
+            }
+            alvo = ftAfinCordasFreq[cordaAtual];
+            snprintf(notaGrande, sizeof(notaGrande), "%s", ftAfinCordasNomes[cordaAtual]);
+            snprintf(notaPt, sizeof(notaPt), "Corda %d", 6 - cordaAtual);
+        }
+        else {
+            int midi = (int)floor(69.0 + 12.0 * log((double)freq / 440.0) / log(2.0) + 0.5);
+            alvo = (float)(440.0 * pow(2.0, (midi - 69) / 12.0));
+            snprintf(notaGrande, sizeof(notaGrande), "%s%d", ftAfinNomeIngles(midi), midi / 12 - 1);
+            snprintf(notaPt, sizeof(notaPt), "%s", ftAfinNomePortugues(midi));
+        }
+        cents = (float)(1200.0 * log((double)freq / (double)alvo) / log(2.0));
+        snprintf(freqTxt, sizeof(freqTxt), "%.1f Hz", freq);
+        float cm = cents > 50.0f ? 50.0f : cents < -50.0f ? -50.0f : cents;
+        snprintf(centsTxt, sizeof(centsTxt), "%+.0f cents", cm);
+        bool afinado = fabs(cents) <= 4.0f;
+        snprintf(estado, sizeof(estado), "%s", afinado ? "Afinado" : cents < 0.0f ? "Abaixo: aperte a corda" : "Acima: solte a corda");
+        corNota = corEstado = afinado ? FT_COR_VERDE : FT_COR_AMARELO;
+    }
+    else if (!ftAfinRodando) {
+        snprintf(estado, sizeof(estado), "%s", ftAfinErro ? "Microfone indisponível" : "Pausado");
+        corEstado = ftAfinErro ? FT_COR_VERMELHO : RT_CINZA;
+        if (ftAfinErro) snprintf(freqTxt, sizeof(freqTxt), "Erro 0x%X", (unsigned)ftAfinErro);
+    }
+    else { snprintf(estado, sizeof(estado), "Sem som"); corEstado = FT_COR_AMARELO; snprintf(freqTxt, sizeof(freqTxt), "Toque uma corda perto do microfone"); }
+
+    hnRtTexto(p, notaGrande, hnRtE(230), 0, y + hnRtE(20), W, corNota, true);
+    y += hnRtE(280);
+    if (notaPt[0]) hnRtTexto(p, notaPt, hnRtE(40), 0, y, W, RT_CINZA, true);
+    y += hnRtE(66);
+    hnRtTexto(p, freqTxt, ftAfinSinal ? hnRtE(48) : hnRtE(32), 0, y, W, ftAfinSinal ? RT_BRANCO : RT_CINZA, true);
+    y += hnRtE(80);
+    hnRtTexto(p, estado, hnRtE(40), 0, y, W, corEstado, true);
+    y += hnRtE(100);
+    // Medidor: -50 a +50 cents
+    int bx = mx + hnRtE(30), bw = aw - hnRtE(60), cy = y + hnRtE(60);
+    hnRtRet(p, bx, cy - hnRtE(4), bw, hnRtE(8), 0xFF3A4452u, hnRtE(4));
+    hnRtRet(p, bx + bw / 2 - hnRtE(40), cy - hnRtE(10), hnRtE(80), hnRtE(20), 0xFF1E5B3Au, hnRtE(10));
+    for (int i = -50; i <= 50; i += 25) {
+        int tx = bx + (i + 50) * bw / 100;
+        hnRtRet(p, tx - hnRtE(3), cy - hnRtE(26), hnRtE(6), hnRtE(52), i == 0 ? FT_COR_VERDE : 0xFF536273u, 0);
+    }
+    if (ftAfinSinal) {
+        float cm = cents > 50.0f ? 50.0f : cents < -50.0f ? -50.0f : cents;
+        int nx = bx + (int)((cm + 50.0f) * bw / 100.0f);
+        hnRtRet(p, nx - hnRtE(9), cy - hnRtE(70), hnRtE(18), hnRtE(140), fabs(cents) <= 4.0f ? FT_COR_VERDE : FT_COR_AMARELO, hnRtE(9));
+    }
+    y = cy + hnRtE(90);
+    if (centsTxt[0]) hnRtTexto(p, centsTxt, hnRtE(36), 0, y, W, corEstado, true);
+    y += hnRtE(80);
+    if (ftAfinModo == 1) {
+        int cw = (aw - 2 * gap) / 3, ch = hnRtE(130);
+        for (int i = 0; i < 6; i++) {
+            int x = mx + (i % 3) * (cw + gap), yy = y + (i / 3) * (ch + gap);
+            bool ativa = i == cordaAtual;
+            hnRtRet(p, x, yy, cw, ch, ativa ? 0xFF1E5B3Au : RT_CARTAO, hnRtE(22));
+            hnRtTexto(p, ftAfinCordasNomes[i], hnRtE(44), x, yy + hnRtE(18), cw, ativa ? FT_COR_VERDE : RT_BRANCO, true);
+            char hz[32]; snprintf(hz, sizeof(hz), "%.1f Hz", ftAfinCordasFreq[i]);
+            hnRtTexto(p, hz, hnRtE(28), x, yy + hnRtE(80), cw, RT_CINZA, true);
+        }
+    }
+    else hnRtTexto(p, "Qualquer nota musical", hnRtE(32), 0, y + hnRtE(20), W, RT_CINZA, true);
+    int bh = hnRtE(130), by = fy - bh - hnRtE(28);
+    if (ftAfinErro) ftRtParagrafo(p, "Ligue um fone com microfone ou libere o microfone para o app.", hnRtE(30), mx, by - hnRtE(100), aw, FT_COR_VERMELHO, 2);
+    ftRtBotao(p, mx, by, aw, bh, ftAfinRodando ? "Parar" : "Ouvir", ftAfinRodando ? 0xFF7A2E3Au : RT_SELEC, 22, 1, hnRtE(46));
+    hnRtAviso(p, by);
+}
+
+// ---------------------------------------------------------------- caixa de entrada
+static void ftRtCaixa(uint32_t* p, int W, int H) {
+    int hh = hnRtCabecalho(p, "Caixa de entrada", NULL);
+    int fy = hnRtRodape(p, NULL, "Voltar");
+    int mx = hnRtE(28), gap = hnRtE(14), aw = W - 2 * mx, bh = hnRtE(116), by = fy - bh - hnRtE(24);
+    if (ftMsgDetalhe && ftMsgTotal > 0) {
+        FtMsg* m = &ftMsgs[ftMsgSel];
+        int y = hh + hnRtE(30);
+        y += ftRtParagrafo(p, m->assunto, hnRtE(50), mx, y, aw, RT_BRANCO, 2) * hnRtE(65) + hnRtE(16);
+        char de[96]; snprintf(de, sizeof(de), "De: %s", m->de);
+        hnRtTexto(p, de, hnRtE(34), mx, y, aw, 0xFF7FB2FFu, false);
+        y += hnRtE(70);
+        int ch = by - hnRtE(24) - y;
+        hnRtRet(p, mx, y, aw, ch, RT_CARTAO, hnRtE(26));
+        ftRtParagrafo(p, m->texto, hnRtE(36), mx + hnRtE(30), y + hnRtE(30), aw - hnRtE(60), RT_BRANCO, (ch - hnRtE(60)) / (hnRtE(36) * 13 / 10));
+        int bw = (aw - gap) / 2;
+        ftRtBotao(p, mx, by, bw, bh, "Voltar à lista", RT_BOTAO, 25, 2);
+        ftRtBotao(p, mx + bw + gap, by, bw, bh, "Apagar", 0xFF7A2E3Au, 25, 1);
+    }
+    else {
+        int y = hh + hnRtE(20), ih = hnRtE(170);
+        int vis = (by - hnRtE(20) - y + gap) / (ih + gap); if (vis < 1) vis = 1;
+        static int off = 0;
+        if (ftMsgSel < off) off = ftMsgSel;
+        if (ftMsgSel >= off + vis) off = ftMsgSel - vis + 1;
+        if (off > ftMsgTotal - vis) off = ftMsgTotal - vis;
+        if (off < 0) off = 0;
+        for (int k = 0; k < vis && off + k < ftMsgTotal; k++) {
+            int i = off + k, yy = y + k * (ih + gap);
+            bool s = i == ftMsgSel;
+            hnRtRet(p, mx, yy, aw, ih, s ? 0xFF1E3550u : RT_CARTAO, hnRtE(22));
+            hnRtTexto(p, ftMsgs[i].de, hnRtE(38), mx + hnRtE(28), yy + hnRtE(16), aw - hnRtE(56), RT_BRANCO, false);
+            hnRtTexto(p, ftMsgs[i].assunto, hnRtE(32), mx + hnRtE(28), yy + hnRtE(68), aw - hnRtE(56), 0xFF8FB8FFu, false);
+            hnRtTexto(p, ftMsgs[i].texto, hnRtE(28), mx + hnRtE(28), yy + hnRtE(116), aw - hnRtE(56), RT_CINZA, false);
+            hnAlvoRegistrar(mx, yy, aw, ih, i, 24);
+        }
+        if (!ftMsgTotal) ftRtParagrafo(p, "Nenhuma mensagem. Toque em Nova mensagem para escrever uma.", hnRtE(34), mx, y + hnRtE(30), aw, RT_CINZA, 3);
+        ftRtBotao(p, mx, by, aw, bh, "Nova mensagem", RT_SELEC, 25, 0);
+    }
+    hnRtAviso(p, by);
+}
+
+// ---------------------------------------------------------------- terminal
+static void ftRtTerminal(uint32_t* p, int W, int H) {
+    int hh = hnRtCabecalho(p, "Terminal", "Comandos seguros, só leitura");
+    int fy = hnRtRodape(p, NULL, "Voltar");
+    int mx = hnRtE(28), gap = hnRtE(12), aw = W - 2 * mx, bh = hnRtE(116);
+    int by = fy - bh - hnRtE(24), ch = hnRtE(86), cy = by - ch - hnRtE(18);
+    int nCmd = (int)(sizeof(ftRtTermCmds) / sizeof(ftRtTermCmds[0])) - 1;
+    int cw = (aw - (nCmd - 1) * gap) / nCmd;
+    for (int i = 0; i < nCmd; i++) ftRtBotao(p, mx + i * (cw + gap), cy, cw, ch, ftRtTermCmds[i + 1], RT_BOTAO, 26, i + 1, hnRtE(32));
+    ftRtBotao(p, mx, by, aw, bh, "Digitar comando", RT_SELEC, 26, 0);
+    int ty = hh + hnRtE(20), th = cy - hnRtE(18) - ty;
+    hnRtRet(p, mx, ty, aw, th, 0xFF05080Bu, hnRtE(20));
+    int tam = hnRtE(28), passo = hnRtE(38), lx = mx + hnRtE(22), lw = aw - hnRtE(44);
+    int topo = ty + hnRtE(18), yb = ty + th - hnRtE(18);
+    if (ftTermTotal == 0) ftRtParagrafo(p, "Terminal do Hyper Neiva. Toque num atalho ou em Digitar comando (help mostra todos).", tam, lx, topo, lw, RT_CINZA, 4);
+    int fim = ftTermTotal - ftTermScroll;
+    for (int i = fim - 1; i >= 0 && yb - passo >= topo; i--) {
+        char ls[8][160];
+        int n = ftRtQuebrar(ftTermLinhas[i], tam, lw, ls, 8);
+        if (n == 0) { n = 1; ls[0][0] = 0; }
+        for (int k = n - 1; k >= 0 && yb - passo >= topo; k--) { yb -= passo; hnRtTexto(p, ls[k], tam, lx, yb, lw, FT_COR_VERDE, false); }
+    }
+    hnRtAviso(p, cy);
+}
+
+// ---------------------------------------------------------------- QR e códigos
+static void ftRtDesenharQr(uint32_t* p, const char* texto, int W, int y, int altura) {
+    int lado = texto[0] && strlen(texto) <= 106 ? remotoQrLado(texto) : 0;
+    if (!lado) { hnRtTexto(p, "Digite um texto ou link de até 106 letras", hnRtE(32), 0, y + hnRtE(40), W, RT_CINZA, true); return; }
+    int maximo = W - 2 * hnRtE(28); if (altura < maximo) maximo = altura;
+    int mod = maximo / (lado + 8); if (mod < 2) mod = 2;
+    int total = (lado + 8) * mod;
+    remotoDesenharQrTexto(p, texto, (W - total) / 2, y, mod);
+}
+static void ftRtQr(uint32_t* p, int W, int H) {
+    int hh = hnRtCabecalho(p, "QR e códigos", NULL);
+    int fy = hnRtRodape(p, NULL, "Voltar");
+    int mx = hnRtE(28), aw = W - 2 * mx, fh = hnRtE(170);
+    static const char* abas[4] = { "QR", "WhatsApp", "Barras", "Ler" };
+    int y = ftRtAbas(p, W, hh + hnRtE(20), abas, 4, ftQrAba, 27);
+    int fundo = fy - hnRtE(80);
+    if (ftQrAba == 0 || ftQrAba == 2) {
+        ftRtCampo(p, mx, y, aw, fh, ftQrAba == 2 ? "Números do código (toque para digitar)" : "Texto ou link (toque para digitar)", ftQrTexto, false, 28, 0);
+        y += fh + hnRtE(40);
+        if (ftQrAba == 0) ftRtDesenharQr(p, ftQrTexto, W, y, fundo - y);
+        else {
+            bool temDigito = false;
+            for (const char* s = ftQrTexto; *s; s++) if (isdigit((unsigned char)*s)) temDigito = true;
+            if (temDigito) {
+                hnRtRet(p, mx, y, aw, hnRtE(520), 0xFF000000u, hnRtE(20));
+                ftDesenharCodigoBarras(p, ftQrTexto, mx + hnRtE(30), y + hnRtE(40), aw - hnRtE(60), hnRtE(380));
+                hnRtTexto(p, "Código 2 de 5 intercalado", hnRtE(30), 0, y + hnRtE(560), W, RT_CINZA, true);
+            }
+            else hnRtTexto(p, "Digite só números para o código de barras", hnRtE(32), 0, y + hnRtE(40), W, RT_CINZA, true);
+        }
+    }
+    else if (ftQrAba == 1) {
+        ftRtCampo(p, mx, y, aw, fh, "Telefone com DDI e DDD (toque para digitar)", ftQrFone, ftQrCampo == 0, 28, 1);
+        y += fh + hnRtE(16);
+        ftRtCampo(p, mx, y, aw, fh, "Mensagem (toque para digitar)", ftQrMsg, ftQrCampo == 1, 28, 2);
+        y += fh + hnRtE(30);
+        char link[700]; ftQrMontarLink(link, sizeof(link));
+        y += ftRtParagrafo(p, link, hnRtE(26), mx, y, aw, RT_CINZA, 3) * hnRtE(34) + hnRtE(20);
+        if (strlen(link) <= 106) ftRtDesenharQr(p, link, W, y, fundo - y);
+        else ftRtParagrafo(p, "Link muito longo para o QR. Encurte a mensagem.", hnRtE(32), mx, y + hnRtE(30), aw, FT_COR_VERMELHO, 2);
+    }
+    else {
+        hnRtTexto(p, "Leitor de código", hnRtE(48), 0, y + hnRtE(60), W, 0xFF7FB2FFu, true);
+        ftRtParagrafo(p, "O leitor de QR pela câmera ainda não foi integrado nesta versão. Use as outras abas para gerar códigos. "
+                         "O Telegram e o Meet já leem QR pelo celular.", hnRtE(34), mx, y + hnRtE(160), aw, RT_BRANCO, 8);
+    }
+    if (ftQrAviso[0]) hnRtTexto(p, ftQrAviso, hnRtE(28), mx, fy - hnRtE(60), aw, FT_COR_AMARELO, false);
+    hnRtAviso(p, fy);
+}
+
+// ---------------------------------------------------------------- contatos
+static void ftRtContatosGer(uint32_t* p, int W, int H) {
+    bool tag = ctGer == 1;
+    char (*lista)[64] = tag ? ctTags : ctCampos; int total = tag ? ctTagTotal : ctCampoTotal;
+    static char rot[CT_CAT + 1][96]; const char* itens[CT_CAT + 1];
+    for (int i = 0; i < total; i++) {
+        int uso = 0;
+        for (int k = 0; k < ctTotal; k++) uso += tag ? ctTagTem(&ctC[k], lista[i]) : (ctCampoSlot(&ctC[k], lista[i]) >= 0);
+        snprintf(rot[i], 96, "%s   (%d contato%s)", lista[i], uso, uso == 1 ? "" : "s");
+        itens[i] = rot[i];
+    }
+    snprintf(rot[total], 96, "%s", tag ? "+ Nova tag" : "+ Novo campo");
+    itens[total] = rot[total];
+    int mx = hnRtE(28), gap = hnRtE(14), bh = hnRtE(110);
+    int y = ftRtFolha(p, W, H, tag ? "Tags (toque para renomear)" : "Campos (toque para renomear)", itens, total + 1, ctGerSel, 33, -1, bh + hnRtE(30));
+    int bw = (W - 2 * mx - gap) / 2;
+    y += hnRtE(10);
+    ftRtBotao(p, mx, y, bw, bh, "Excluir", ctGerSel < total ? 0xFF7A2E3Au : 0xFF1A2028u, 22, ctGerSel < total ? 3 : 0, hnRtE(36));
+    ftRtBotao(p, mx + bw + gap, y, bw, bh, "Fechar", RT_BOTAO, 22, 2, hnRtE(36));
+}
+static void ftRtContatoForm(uint32_t* p, int W, int H) {
+    int tipo[200], idx[200]; int n = ctLinhas(tipo, idx);
+    if (ctCampoSel >= n) ctCampoSel = n - 1;
+    int hh = hnRtCabecalho(p, ctEditIdx < 0 ? "Novo contato" : "Editar contato", NULL);
+    int fy = ftRtRodapeSalvar(p, W, H);
+    int mx = hnRtE(28), gap = hnRtE(12), aw = W - 2 * mx, secao = hnRtE(64);
+    int alt[200];
+    for (int i = 0; i < n; i++) {
+        int t = tipo[i];
+        bool novaSecao = (t == CTL_TAG || t == CTL_NOVA_TAG) ? (i == 0 || (tipo[i - 1] != CTL_TAG && tipo[i - 1] != CTL_NOVA_TAG))
+                       : (t == CTL_CAMPO || t == CTL_NOVO_CAMPO) ? (i == 0 || (tipo[i - 1] != CTL_CAMPO && tipo[i - 1] != CTL_NOVO_CAMPO)) : false;
+        int h = (t == CTL_NOME || t == CTL_FONE || t == CTL_EMAILS || t == CTL_CAMPO) ? hnRtE(150) : hnRtE(104);
+        alt[i] = h + gap + (novaSecao ? secao : 0);
+    }
+    int topo = hh + hnRtE(20);
+    int ini = ftRtFormRolagem(1, alt, n, ctCampoSel, fy - hnRtE(10) - topo);
+    int y = topo;
+    for (int i = ini; i < n && y + alt[i] <= fy - hnRtE(10) + gap; i++) {
+        int t = tipo[i], k = idx[i];
+        bool sel = i == ctCampoSel;
+        int h = alt[i] - gap;
+        if (h > hnRtE(150)) {   // título da seção
+            hnRtTexto(p, (t == CTL_TAG || t == CTL_NOVA_TAG) ? "Tags (toque para marcar)" : "Campos personalizados", hnRtE(30), mx + hnRtE(8), y + hnRtE(14), aw, 0xFF7FB2FFu, false);
+            y += secao; h -= secao;
+        }
+        switch (t) {
+        case CTL_NOME: ftRtCampo(p, mx, y, aw, h, "Nome", ctBuf.nome, sel, 32, i); break;
+        case CTL_FONE: ftRtCampo(p, mx, y, aw, h, "Telefone", ctBuf.telefone, sel, 32, i); if (ctBuf.telefone[0]) ftRtLimpar(p, mx + aw, y, h, 34, i); break;
+        case CTL_EMAILS: ftRtCampo(p, mx, y, aw, h, "E-mails (separados por vírgula)", ctBuf.emails, sel, 32, i); if (ctBuf.emails[0]) ftRtLimpar(p, mx + aw, y, h, 34, i); break;
+        case CTL_CAMPO: {
+            int sl = ctCampoSlot(&ctBuf, ctCampos[k]);
+            const char* v = sl >= 0 ? ctBuf.cv[sl] : "";
+            ftRtCampo(p, mx, y, aw, h, ctCampos[k], v, sel, 32, i);
+            if (v[0]) ftRtLimpar(p, mx + aw, y, h, 34, i);
+            break;
+        }
+        case CTL_TAG: {
+            bool on = ctTagTem(&ctBuf, ctTags[k]);
+            hnRtRet(p, mx, y, aw, h, sel ? 0xFF1E3550u : RT_CARTAO, hnRtE(22));
+            int s = hnRtE(56), sx = mx + hnRtE(28), sy = y + (h - s) / 2;
+            hnRtRet(p, sx, sy, s, s, on ? FT_COR_VERDE : 0xFF3A4452u, hnRtE(12));
+            if (on) { hnRtLinha(p, sx + s * 0.22f, sy + s * 0.52f, sx + s * 0.42f, sy + s * 0.72f, hnRtE(6), 0xFF0E1217u);
+                      hnRtLinha(p, sx + s * 0.42f, sy + s * 0.72f, sx + s * 0.80f, sy + s * 0.28f, hnRtE(6), 0xFF0E1217u); }
+            hnRtTexto(p, ctTags[k], hnRtE(38), sx + s + hnRtE(28), y + (h - hnRtE(38)) / 2 - hnRtE(4), aw - s - hnRtE(90), RT_BRANCO, false);
+            hnAlvoRegistrar(mx, y, aw, h, i, 32);
+            break;
+        }
+        case CTL_NOVA_TAG: case CTL_NOVO_CAMPO:
+            ftRtBotao(p, mx, y, aw, h, t == CTL_NOVA_TAG ? "+ Nova tag" : "+ Novo campo", sel ? 0xFF1E3550u : RT_BOTAO, 32, i, hnRtE(36));
+            break;
+        case CTL_SALVAR: ftRtBotao(p, mx, y, aw, h, "Salvar", 0xFF1F7A4Du, 32, i); break;
+        case CTL_EXCLUIR: ftRtBotao(p, mx, y, aw, h, "Excluir contato", 0xFF7A2E3Au, 32, i); break;
+        case CTL_CANCELAR: ftRtBotao(p, mx, y, aw, h, "Cancelar", RT_BOTAO, 32, i); break;
+        }
+        y += h + gap;
+    }
+    hnRtAviso(p, fy);
+}
+static void ftRtContatos(uint32_t* p, int W, int H) {
+    if (!ctC) { hnRtCabecalho(p, "Contatos", NULL); int fy = hnRtRodape(p, NULL, "Voltar"); hnRtTexto(p, "Sem memória para os contatos.", hnRtE(34), 0, fy / 2, W, FT_COR_VERMELHO, true); return; }
+    if (ctVista == CT_VISTA_FORM) { ftRtContatoForm(p, W, H); if (ctGer) ftRtContatosGer(p, W, H); return; }
+    char sub[48]; snprintf(sub, sizeof(sub), "%d contato%s", ctOrdTotal, ctOrdTotal == 1 ? "" : "s");
+    int hh = hnRtCabecalho(p, "Contatos", sub);
+    int fy = hnRtRodape(p, NULL, "Voltar");
+    int mx = hnRtE(28), gap = hnRtE(14), aw = W - 2 * mx, ch = hnRtE(86), bh = hnRtE(116);
+    int y = hh + hnRtE(20), bw = (aw - gap) / 2;
+    char a[96], b[96];
+    snprintf(a, sizeof(a), "Ordem: %s", ctSortNomes[ctSort]);
+    snprintf(b, sizeof(b), "Tag: %s", ctFiltro[0] ? ctFiltro : "todas");
+    ftRtBotao(p, mx, y, bw, ch, a, RT_BOTAO, 22, 12, hnRtE(30));
+    ftRtBotao(p, mx + bw + gap, y, bw, ch, b, ctFiltro[0] ? 0xFF23384Du : RT_BOTAO, 22, 10, hnRtE(30));
+    y += ch + hnRtE(20);
+    int by = fy - bh - hnRtE(24);
+    ftRtBotao(p, mx, by, bw, bh, "Novo contato", RT_SELEC, 22, 4);
+    ftRtBotao(p, mx + bw + gap, by, bw, bh, "Menu", RT_BOTAO, 22, 3);
+    if (ctSel >= ctOrdTotal) ctSel = ctOrdTotal ? ctOrdTotal - 1 : 0;
+    int ih = hnRtE(176), vis = (by - hnRtE(20) - y + gap) / (ih + gap); if (vis < 1) vis = 1;
+    static int off = 0;
+    if (ctSel < off) off = ctSel;
+    if (ctSel >= off + vis) off = ctSel - vis + 1;
+    if (off > ctOrdTotal - vis) off = ctOrdTotal - vis;
+    if (off < 0) off = 0;
+    for (int k = 0; k < vis && off + k < ctOrdTotal; k++) {
+        int i = off + k, yy = y + k * (ih + gap);
+        CtContato* c = &ctC[ctOrd[i]];
+        bool s = i == ctSel;
+        hnRtRet(p, mx, yy, aw, ih, s ? 0xFF1E3550u : RT_CARTAO, hnRtE(22));
+        // inicial num círculo
+        int r = hnRtE(96), rx = mx + hnRtE(24), ry = yy + (ih - r) / 2;
+        hnRtRet(p, rx, ry, r, r, agCores[(unsigned char)c->nome[0] % AG_CORES], r / 2);
+        char ini[8] = "?"; if (c->nome[0]) { int n = 1; while (n < 4 && (c->nome[n] & 0xC0) == 0x80) n++; memcpy(ini, c->nome, n); ini[n] = 0; if (n == 1) ini[0] = (char)toupper((unsigned char)ini[0]); }
+        hnRtTexto(p, ini, hnRtE(44), rx, ry + hnRtE(20), r, RT_BRANCO, true);
+        int tx = rx + r + hnRtE(26), tw = mx + aw - tx - hnRtE(24);
+        hnRtTexto(p, c->nome[0] ? c->nome : "(sem nome)", hnRtE(40), tx, yy + hnRtE(18), tw, RT_BRANCO, false);
+        hnRtTexto(p, c->telefone[0] ? c->telefone : c->emails, hnRtE(30), tx, yy + hnRtE(74), tw, RT_CINZA, false);
+        if (c->tags[0]) hnRtTexto(p, c->tags, hnRtE(28), tx, yy + hnRtE(122), tw, 0xFF66CCFFu, false);
+        hnAlvoRegistrar(mx, yy, aw, ih, i, 29);
+    }
+    if (!ctOrdTotal) ftRtParagrafo(p, ctTotal ? "Nenhum contato com esta tag." : "Nenhum contato. Toque em Novo contato.", hnRtE(34), mx, y + hnRtE(30), aw, RT_CINZA, 3);
+    hnRtAviso(p, by);
+    if (ctMenuAberto) {
+        static const char* itens[6] = { "Novo contato", "Gerenciar tags", "Gerenciar campos", "Mudar a ordem", "Limpar o filtro", "Excluir contato selecionado" };
+        ftRtFolha(p, W, H, "Contatos", itens, 6, ctMenuSel, 31, 5);
+    }
+    if (ctGer) ftRtContatosGer(p, W, H);
+}
+
+// ---------------------------------------------------------------- agenda
+static void ftRtAgendaForm(uint32_t* p, int W, int H) {
+    int campos[20]; int n = agCampos(campos);
+    if (agCampo >= n) agCampo = n - 1;
+    char titulo[64]; snprintf(titulo, sizeof(titulo), "%s", agFormIdx < 0 ? (agForm.tipo ? "Nova tarefa" : "Novo evento") : (agForm.tipo ? "Editar tarefa" : "Editar evento"));
+    int hh = hnRtCabecalho(p, titulo, NULL);
+    int fy = ftRtRodapeSalvar(p, W, H);
+    int mx = hnRtE(28), gap = hnRtE(14), aw = W - 2 * mx, rot = hnRtE(56);
+    int alt[20];
+    for (int i = 0; i < n; i++) {
+        int c = campos[i], h;
+        switch (c) {
+        case AGF_TIPO: h = rot + hnRtE(96); break;
+        case AGF_DATA: case AGF_HORA: case AGF_FIM: h = rot + hnRtE(270); break;
+        case AGF_COR: h = rot + 2 * hnRtE(96); break;
+        case AGF_REP: case AGF_REPDIAS: h = rot + hnRtE(100); break;
+        case AGF_NOTIF: h = rot + 3 * hnRtE(100); break;
+        case AGF_SALVAR: case AGF_EXCLUIR: case AGF_CANCELAR: h = hnRtE(110); break;
+        default: h = hnRtE(150); break;
+        }
+        alt[i] = h + gap;
+    }
+    int topo = hh + hnRtE(20);
+    int ini = ftRtFormRolagem(2, alt, n, agCampo, fy - hnRtE(10) - topo);
+    int y = topo;
+    for (int i = ini; i < n && y + alt[i] <= fy - hnRtE(10) + gap; i++) {
+        int c = campos[i], h = alt[i] - gap;
+        bool sel = i == agCampo;
+        uint32_t corRot = sel ? 0xFF8FB8FFu : RT_CINZA;
+        switch (c) {
+        case AGF_NOME: ftRtCampo(p, mx, y, aw, h, "Nome", agForm.nome, sel, 38, i); break;
+        case AGF_DESC: ftRtCampo(p, mx, y, aw, h, "Descrição", agForm.desc, sel, 38, i); if (agForm.desc[0]) ftRtLimpar(p, mx + aw, y, h, 51, i); break;
+        case AGF_EMAILS: ftRtCampo(p, mx, y, aw, h, "E-mails (separados por ;)", agForm.emails, sel, 38, i); if (agForm.emails[0]) ftRtLimpar(p, mx + aw, y, h, 51, i); break;
+        case AGF_FONES: ftRtCampo(p, mx, y, aw, h, "Telefones (separados por ;)", agForm.phones, sel, 38, i); if (agForm.phones[0]) ftRtLimpar(p, mx + aw, y, h, 51, i); break;
+        case AGF_SALVAR: ftRtBotao(p, mx, y, aw, h, "Salvar", 0xFF1F7A4Du, 38, i); break;
+        case AGF_EXCLUIR: ftRtBotao(p, mx, y, aw, h, agForm.tipo ? "Excluir tarefa" : "Excluir evento", 0xFF7A2E3Au, 38, i); break;
+        case AGF_CANCELAR: ftRtBotao(p, mx, y, aw, h, "Cancelar", RT_BOTAO, 38, i); break;
+        default: {
+            if (sel) hnRtRet(p, mx - hnRtE(10), y - hnRtE(6), aw + hnRtE(20), h + hnRtE(12), 0xFF17263Au, hnRtE(22));
+            static const char* rotulos[] = { "Tipo", "", "", "", "", "Data (dia / mês / ano)", "Horário (hora : minuto)", "Término (dia / mês / ano  hora : minuto)",
+                                             "Cor", "Repetir", "Repetir a cada", "Lembrar" };
+            hnRtTexto(p, c < (int)(sizeof(rotulos) / sizeof(rotulos[0])) ? rotulos[c] : "", hnRtE(30), mx + hnRtE(8), y + hnRtE(8), aw, corRot, false);
+            int yy = y + rot;
+            if (c == AGF_TIPO) {
+                int bw = (aw - gap) / 2;
+                ftRtBotao(p, mx, yy, bw, hnRtE(86), "Evento", agForm.tipo == 0 ? RT_SELEC : RT_BOTAO, 43, 0, hnRtE(34));
+                ftRtBotao(p, mx + bw + gap, yy, bw, hnRtE(86), "Tarefa", agForm.tipo == 1 ? RT_SELEC : RT_BOTAO, 43, 1, hnRtE(34));
+            }
+            else if (c == AGF_DATA || c == AGF_HORA || c == AGF_FIM) {
+                int v[5], np;
+                if (c == AGF_DATA) { v[0] = agForm.dia; v[1] = agForm.mes; v[2] = agForm.ano; np = 3; }
+                else if (c == AGF_HORA) { v[0] = agForm.hora; v[1] = agForm.minuto; np = 2; }
+                else { v[0] = agForm.diaF; v[1] = agForm.mesF; v[2] = agForm.anoF; v[3] = agForm.horaF; v[4] = agForm.minutoF; np = 5; }
+                int g = hnRtE(10), cw = (aw - (np - 1) * g) / np;
+                for (int k = 0; k < np; k++) {
+                    int x = mx + k * (cw + g);
+                    bool ativo = sel && agSub == k;
+                    ftRtBotao(p, x, yy, cw, hnRtE(78), "+", RT_BOTAO, 40, i * 8 + k, hnRtE(48));
+                    char t[12]; snprintf(t, sizeof(t), (c == AGF_DATA && k == 2) || (c == AGF_FIM && k == 2) ? "%04d" : "%02d", v[k]);
+                    hnRtRet(p, x, yy + hnRtE(88), cw, hnRtE(90), ativo ? 0xFF5B4A10u : RT_CARTAO, hnRtE(16));
+                    hnRtTexto(p, t, np > 3 ? hnRtE(40) : hnRtE(50), x, yy + hnRtE(88) + (np > 3 ? hnRtE(22) : hnRtE(16)), cw, ativo ? FT_COR_AMARELO : RT_BRANCO, true);
+                    hnAlvoRegistrar(x, yy + hnRtE(88), cw, hnRtE(90), i * 8 + k, 39);
+                    ftRtBotao(p, x, yy + hnRtE(188), cw, hnRtE(78), "-", RT_BOTAO, 41, i * 8 + k, hnRtE(48));
+                }
+            }
+            else if (c == AGF_COR) {
+                int g = hnRtE(14), cw = (aw - 4 * g) / 5, chh = hnRtE(82);
+                for (int k = 0; k < AG_CORES; k++) {
+                    int x = mx + (k % 5) * (cw + g), y2 = yy + (k / 5) * (chh + g);
+                    bool on = agForm.cor % AG_CORES == k;
+                    if (on) hnRtRet(p, x - hnRtE(6), y2 - hnRtE(6), cw + hnRtE(12), chh + hnRtE(12), RT_BRANCO, hnRtE(20));
+                    hnRtRet(p, x, y2, cw, chh, agCores[k], hnRtE(16));
+                    hnAlvoRegistrar(x, y2, cw, chh, k, 42);
+                }
+            }
+            else if (c == AGF_REP || c == AGF_REPDIAS) {
+                char t[64];
+                if (c == AGF_REP) snprintf(t, sizeof(t), "%s", agRepNomes[agForm.rep % AG_REP]);
+                else snprintf(t, sizeof(t), "%d dia%s", agForm.repDias, agForm.repDias == 1 ? "" : "s");
+                int bw = hnRtE(110);
+                ftRtBotao(p, mx, yy, bw, hnRtE(90), "<", RT_BOTAO, 41, i * 8, hnRtE(44));
+                hnRtRet(p, mx + bw + gap, yy, aw - 2 * (bw + gap), hnRtE(90), RT_CARTAO, hnRtE(18));
+                hnRtTexto(p, t, hnRtE(34), mx + bw + gap, yy + hnRtE(24), aw - 2 * (bw + gap), RT_BRANCO, true);
+                hnAlvoRegistrar(mx + bw + gap, yy, aw - 2 * (bw + gap), hnRtE(90), i, 38);
+                ftRtBotao(p, mx + aw - bw, yy, bw, hnRtE(90), ">", RT_BOTAO, 40, i * 8, hnRtE(44));
+            }
+            else if (c == AGF_NOTIF) {
+                int g = hnRtE(12), cw = (aw - g) / 2, chh = hnRtE(88);
+                for (int k = 0; k < AG_NOTIF; k++) {
+                    int x = mx + (k % 2) * (cw + g), y2 = yy + (k / 2) * (chh + g);
+                    bool on = (agForm.notifMask & (1 << k)) != 0;
+                    ftRtBotao(p, x, y2, cw, chh, agNotifNomes[k], on ? 0xFF1F7A4Du : RT_BOTAO, 39, i * 8 + k, hnRtE(30));
+                }
+            }
+            break;
+        }
+        }
+        y += h + gap;
+    }
+    hnRtAviso(p, fy);
+}
+static void ftRtAgenda(uint32_t* p, int W, int H) {
+    agGarantir();
+    if (!agEv) { hnRtCabecalho(p, "Agenda", NULL); int fy = hnRtRodape(p, NULL, "Voltar"); hnRtTexto(p, "Sem memória para a agenda.", hnRtE(34), 0, fy / 2, W, FT_COR_VERMELHO, true); return; }
+    if (!agSelAno) agIrParaHoje();
+    if (agFoco == AG_FOCO_FORM) { ftRtAgendaForm(p, W, H); return; }
+    int hh = hnRtCabecalho(p, "Agenda", NULL);
+    int fy = hnRtRodape(p, NULL, "Voltar");
+    int mx = hnRtE(28), gap = hnRtE(14), aw = W - 2 * mx, bw = hnRtE(110), rh = hnRtE(90);
+    int y = hh + hnRtE(16);
+    char t[160];
+    // Agenda escolhida (L1/R1) e mês (L2/R2)
+    snprintf(t, sizeof(t), "%s  (%d de %d)", agAgendas[agAtual].nome, agAtual + 1, agAgendasTotal);
+    ftRtBotao(p, mx, y, bw, rh, "<", RT_BOTAO, 22, 9, hnRtE(40));
+    hnRtRet(p, mx + bw + gap, y, aw - 2 * (bw + gap), rh, RT_CARTAO, hnRtE(18));
+    hnRtTexto(p, t, hnRtE(32), mx + bw + gap, y + hnRtE(26), aw - 2 * (bw + gap), RT_CINZA, true);
+    ftRtBotao(p, mx + aw - bw, y, bw, rh, ">", RT_BOTAO, 22, 10, hnRtE(40));
+    y += rh + gap;
+    static const char* meses[12] = { "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro" };
+    snprintf(t, sizeof(t), "%s %d", meses[(agSelMes + 11) % 12], agSelAno);
+    ftRtBotao(p, mx, y, bw, rh, "<", RT_BOTAO, 22, 11, hnRtE(40));
+    hnRtTexto(p, t, hnRtE(44), mx + bw, y + hnRtE(18), aw - 2 * bw, RT_BRANCO, true);
+    ftRtBotao(p, mx + aw - bw, y, bw, rh, ">", RT_BOTAO, 22, 12, hnRtE(40));
+    y += rh + hnRtE(16);
+    // Calendário
+    static const char* sem[7] = { "D", "S", "T", "Q", "Q", "S", "S" };
+    int cel = aw / 7;
+    for (int c = 0; c < 7; c++) hnRtTexto(p, sem[c], hnRtE(28), mx + c * cel, y, cel, RT_CINZA, true);
+    y += hnRtE(50);
+    struct tm hoje; ftDataHora(&hoje);
+    int primeiro = agDiaSemana(agDia(agSelAno, agSelMes, 1)), dm = agDiasNoMes(agSelMes, agSelAno);
+    int linhas = (primeiro + dm + 6) / 7, altCel = hnRtE(104);
+    for (int d = 1; d <= dm; d++) {
+        int pos = primeiro + d - 1, r = pos / 7, c = pos % 7;
+        int x = mx + c * cel, yy = y + r * altCel;
+        bool selD = d == agSelDia, ehHoje = d == hoje.tm_mday && agSelMes == hoje.tm_mon + 1 && agSelAno == hoje.tm_year + 1900;
+        int m = hnRtE(6);
+        if (selD) hnRtRet(p, x + m, yy + m, cel - 2 * m, altCel - 2 * m, agFoco == AG_FOCO_CAL ? RT_SELEC : 0xFF1F4E6Bu, hnRtE(18));
+        else if (ehHoje) { hnRtRet(p, x + m, yy + m, cel - 2 * m, altCel - 2 * m, RT_SELEC, hnRtE(18)); hnRtRet(p, x + m + hnRtE(4), yy + m + hnRtE(4), cel - 2 * m - hnRtE(8), altCel - 2 * m - hnRtE(8), 0xFF0E1217u, hnRtE(14)); }
+        char num[8]; snprintf(num, sizeof(num), "%d", d);
+        hnRtTexto(p, num, hnRtE(34), x, yy + hnRtE(16), cel, RT_BRANCO, true);
+        int lista[8]; int ne = agEventosDoDia(d, agSelMes, agSelAno, lista, 8);
+        int pts = ne < 3 ? ne : 3, ps = hnRtE(12), px = x + (cel - pts * ps - (pts - 1) * hnRtE(6)) / 2;
+        for (int k = 0; k < pts; k++) hnRtRet(p, px + k * (ps + hnRtE(6)), yy + altCel - hnRtE(28), ps, ps, agCores[agEv[lista[k]].cor % AG_CORES], ps / 2);
+        hnAlvoRegistrar(x, yy, cel, altCel, d, 35);
+    }
+    y += linhas * altCel + hnRtE(16);
+    // Dia escolhido
+    int bh = hnRtE(96), b3 = (aw - 2 * gap) / 3;
+    ftRtBotao(p, mx, y, b3, bh, "Novo", RT_SELEC, 22, 4, hnRtE(34));
+    ftRtBotao(p, mx + b3 + gap, y, b3, bh, "Hoje", RT_BOTAO, 50, 2, hnRtE(34));
+    ftRtBotao(p, mx + 2 * (b3 + gap), y, b3, bh, "Menu", RT_BOTAO, 50, 1, hnRtE(34));
+    y += bh + hnRtE(16);
+    snprintf(t, sizeof(t), "%02d/%02d/%04d", agSelDia, agSelMes, agSelAno);
+    hnRtTexto(p, t, hnRtE(32), mx + hnRtE(8), y, aw, 0xFF7FB2FFu, false);
+    y += hnRtE(54);
+    int lista[64]; int ne = agEventosDoDia(agSelDia, agSelMes, agSelAno, lista, 64);
+    if (agListaSel >= ne) agListaSel = ne ? ne - 1 : 0;
+    int ih = hnRtE(124), vis = (fy - hnRtE(16) - y + gap) / (ih + gap); if (vis < 1) vis = 1;
+    static int off = 0;
+    if (agListaSel < off) off = agListaSel;
+    if (agListaSel >= off + vis) off = agListaSel - vis + 1;
+    if (off > ne - vis) off = ne - vis;
+    if (off < 0) off = 0;
+    for (int k = 0; k < vis && off + k < ne; k++) {
+        int i = off + k, yy = y + k * (ih + gap);
+        AgEvento* e = &agEv[lista[i]];
+        bool s = agFoco == AG_FOCO_LISTA && i == agListaSel;
+        hnRtRet(p, mx, yy, aw, ih, s ? 0xFF1E3550u : RT_CARTAO, hnRtE(20));
+        hnRtRet(p, mx, yy, hnRtE(14), ih, agCores[e->cor % AG_CORES], hnRtE(7));
+        char s1[300]; agLinhaEvento(s1, sizeof(s1), e);
+        hnRtTexto(p, s1, hnRtE(34), mx + hnRtE(36), yy + hnRtE(16), aw - hnRtE(60), RT_BRANCO, false);
+        char d2[300] = "";
+        if (e->rep) snprintf(d2, sizeof(d2), "%s%s", agRepNomes[e->rep], e->desc[0] ? "  -  " : "");
+        strncat(d2, e->desc, sizeof(d2) - strlen(d2) - 1);
+        if (e->notifMask) strncat(d2, "   (lembrete)", sizeof(d2) - strlen(d2) - 1);
+        hnRtTexto(p, d2, hnRtE(26), mx + hnRtE(36), yy + hnRtE(72), aw - hnRtE(60), RT_CINZA, false);
+        hnAlvoRegistrar(mx, yy, aw, ih, i, 36);
+    }
+    if (!ne) hnRtTexto(p, "Nada neste dia. Toque em Novo.", hnRtE(32), mx + hnRtE(8), y + hnRtE(10), aw, 0xFF64748Bu, false);
+    hnRtAviso(p, fy);
+    if (agMenuAberto) {
+        static const char* itens[5] = { "Ir para hoje", "Novo evento neste dia", "Nova agenda", "Renomear esta agenda", "Excluir esta agenda" };
+        ftRtFolha(p, W, H, "Agenda", itens, 5, agMenuSel, 37, 4);
+    }
+    if (agBanner[0] && agAgoraMs() < agBannerAte) {
+        hnRtRet(p, 0, hh, W, hnRtE(100), 0xFFB45309u, 0);
+        hnRtTexto(p, agBanner, hnRtE(32), mx, hh + hnRtE(28), aw, RT_BRANCO, false);
+    }
+}
+
+// ---------------------------------------------------------------- calculadora: conversões e finanças
+static void ftRtCalcRecurso(uint32_t* p, int W, int H, int y, int fy) {
+    int mx = hnRtE(28), gap = hnRtE(12), aw = W - 2 * mx, bw = hnRtE(110), rh = hnRtE(100);
+    int cat = ftCalcCategoria;
+    ftCalcIniciarCampos(cat);
+    int inicio = ftCalcCategoriaInicio(), totalCat = ftCalcCategoriaTotal();
+    char t[96]; snprintf(t, sizeof(t), "%d de %d", cat - inicio + 1, totalCat);
+    ftRtBotao(p, mx, y, bw, rh, "<", RT_BOTAO, 22, 11, hnRtE(44));
+    hnRtRet(p, mx + bw + gap, y, aw - 2 * (bw + gap), rh, RT_CARTAO, hnRtE(18));
+    hnRtTexto(p, ftCalcCatNomes[cat], hnRtE(38), mx + bw + gap, y + hnRtE(10), aw - 2 * (bw + gap), RT_BRANCO, true);
+    hnRtTexto(p, t, hnRtE(24), mx + bw + gap, y + hnRtE(62), aw - 2 * (bw + gap), RT_CINZA, true);
+    ftRtBotao(p, mx + aw - bw, y, bw, rh, ">", RT_BOTAO, 22, 12, hnRtE(44));
+    y += rh + hnRtE(20);
+    int campos = ftCalcCampoTotal(cat), ih = hnRtE(112);
+    for (int i = 0; i < campos; i++) {
+        int yy = y + i * (ih + gap);
+        bool ativo = i == ftCalcCampo && !ftFocoAbas;
+        hnRtRet(p, mx, yy, aw, ih, ativo ? 0xFF1E3550u : RT_CARTAO, hnRtE(20));
+        char valor[64]; ftCalcCampoTexto(cat, i, valor, sizeof(valor));
+        int tv = hnRtE(40), wv = medirLarguraTexto(valor, tv);
+        int maxV = aw * 55 / 100;
+        while (wv > maxV && tv > hnRtE(24)) { tv -= hnRtE(4); wv = medirLarguraTexto(valor, tv); }
+        hnRtTexto(p, ftCalcCampoRotulo(cat, i), hnRtE(30), mx + hnRtE(26), yy + (ih - hnRtE(30)) / 2 - hnRtE(4), aw - wv - hnRtE(80), ativo ? RT_BRANCO : RT_CINZA, false);
+        desenharTexto(p, valor, tv, mx + aw - hnRtE(26) - wv, yy + (ih - tv) / 2 - hnRtE(4), ativo ? 0xFF8FB8FFu : RT_BRANCO);
+        hnAlvoRegistrar(mx, yy, aw, ih, i, 44);
+    }
+    y += campos * (ih + gap) + hnRtE(14);
+    // Resultado
+    int rhh = fy - hnRtE(24) - y;
+    if (rhh > hnRtE(160)) {
+        hnRtRet(p, mx, y, aw, rhh, 0xFF16212Cu, hnRtE(22));
+        hnRtTexto(p, "Resultado", hnRtE(32), mx + hnRtE(26), y + hnRtE(22), aw / 2, FT_COR_VERDE, false);
+        ftRtBotao(p, mx + aw - hnRtE(200), y + hnRtE(14), hnRtE(180), hnRtE(70), "Zerar", RT_BOTAO, 22, 4, hnRtE(30));
+        char linhas[FT_CALC_LINHAS_MAX][128];
+        for (int i = 0; i < FT_CALC_LINHAS_MAX; i++) linhas[i][0] = 0;
+        int nl = ftCalcResultados(cat, linhas), ly = y + hnRtE(110), tam = hnRtE(34);
+        for (int i = 0; i < nl && i < FT_CALC_LINHAS_MAX; i++) {
+            int lim = (y + rhh - hnRtE(20) - ly) / (tam * 13 / 10);
+            if (lim <= 0) break;
+            ly += ftRtParagrafo(p, linhas[i], tam, mx + hnRtE(26), ly, aw - hnRtE(52), RT_BRANCO, lim) * (tam * 13 / 10) + hnRtE(10);
+        }
+        if (nl == 0) hnRtTexto(p, "Sem resultado.", hnRtE(32), mx + hnRtE(26), ly, aw, RT_CINZA, false);
+    }
+    hnRtAviso(p, fy);
+    // Lista de unidades
+    if (ftCalcListaAberta) {
+        int total = ftCalcUnidadeTotal(cat);
+        static const char* itens[256];
+        if (total > 256) total = 256;
+        for (int i = 0; i < total; i++) itens[i] = ftCalcUnidadeNome(cat, i);
+        if (total > 0) ftRtFolha(p, W, H, "Escolha a unidade", itens, total, ftCalcListaSel, 45, -1);
+    }
+}
+
+// ---------------------------------------------------------------- calculadora: cotações e ações
+static void ftRtQuote(uint32_t* p, int W, int H, int y, int fy) {
+    int grupo = ftCalcRecurso == 4 ? 1 : 0;
+    if (ftQuoteGrupo != grupo || ftQuoteTotal <= 0) ftQuoteAbrir(grupo);
+    if (ftQuoteTotal <= 0) return;
+    if (ftQuoteSel < 0 || ftQuoteSel >= ftQuoteTotal) ftQuoteSel = 0;
+    FtQuote* q = &ftQuotes[ftQuoteSel];
+    int mx = hnRtE(28), gap = hnRtE(12), aw = W - 2 * mx;
+    int dh = hnRtE(740);
+    hnRtRet(p, mx, y, aw, dh, RT_CARTAO, hnRtE(24));
+    int ix = mx + hnRtE(28), iw = aw - hnRtE(56);
+    hnRtTexto(p, q->simbolo, hnRtE(52), ix, y + hnRtE(20), iw / 2, RT_BRANCO, false);
+    hnRtTexto(p, q->nome, hnRtE(28), ix, y + hnRtE(90), iw, RT_CINZA, false);
+    if (q->ok) {
+        char v[96]; snprintf(v, sizeof(v), "R$ %s", q->preco);
+        int tv = hnRtE(46), wv = medirLarguraTexto(v, tv);
+        desenharTexto(p, v, tv, ix + iw - wv, y + hnRtE(18), RT_BRANCO);
+        int wva = medirLarguraTexto(q->variacao, hnRtE(32));
+        desenharTexto(p, q->variacao, hnRtE(32), ix + iw - wva, y + hnRtE(80), q->variacao[0] == '-' ? FT_COR_VERMELHO : FT_COR_VERDE);
+    }
+    else {
+        hnRtTexto(p, q->baixando ? "Baixando..." : "Sem cotação", hnRtE(32), ix + iw / 2, y + hnRtE(26), iw / 2, FT_COR_AMARELO, false);
+        if (q->erro) { char e[32]; snprintf(e, sizeof(e), "HTTP %d", q->erro); hnRtTexto(p, e, hnRtE(28), ix + iw / 2, y + hnRtE(80), iw / 2, FT_COR_VERMELHO, false); }
+    }
+    // Períodos
+    int py = y + hnRtE(150), pg = hnRtE(10), pw = (iw - 3 * pg) / 4, ph = hnRtE(76);
+    for (int i = 0; i < 4; i++) {
+        char r[32];
+        if (i == 3) snprintf(r, sizeof(r), "%dd", ftQuoteDias); else snprintf(r, sizeof(r), "%s", i == 0 ? "Dia" : i == 1 ? "Mês" : "Ano");
+        ftRtBotao(p, ix + i * (pw + pg), py, pw, ph, r, i == ftQuotePeriodo ? RT_SELEC : RT_BOTAO, 48, i, hnRtE(30));
+    }
+    int gy = py + ph + hnRtE(16);
+    if (ftQuotePeriodo == 3) {
+        char de[32], ate[32], intervalo[96];
+        if (ftQuoteInicioEpoch > 0) ftQuoteFormatarData(ftQuoteInicioEpoch, de, sizeof(de)); else snprintf(de, sizeof(de), "--/--/----");
+        if (ftQuoteFimEpoch > 0) ftQuoteFormatarData(ftQuoteFimEpoch, ate, sizeof(ate)); else snprintf(ate, sizeof(ate), "--/--/----");
+        snprintf(intervalo, sizeof(intervalo), "De %s até %s (Atualizar escolhe as datas)", de, ate);
+        hnRtTexto(p, intervalo, hnRtE(24), ix, gy, iw, FT_COR_AMARELO, false);
+        gy += hnRtE(40);
+    }
+    // Gráfico
+    int gx = ix, gw = iw, gh = y + dh - hnRtE(24) - gy;
+    hnRtRet(p, gx, gy, gw, gh, 0xFF0B1118u, hnRtE(14));
+    for (int i = 1; i < 4; i++) hnRtRet(p, gx, gy + gh * i / 4, gw, 1, 0xFF24303Bu, 0);
+    if (q->total >= 2) {
+        double minimo = q->minimo, maximo = q->maximo;
+        if (maximo - minimo < 0.0000001) maximo = minimo + 1.0;
+        int n = q->total;
+        uint32_t cor = q->pontos[n - 1] >= q->pontos[0] ? FT_COR_VERDE : FT_COR_VERMELHO;
+        float px0 = 0, py0 = 0;
+        for (int i = 0; i < n; i++) {
+            float x = gx + hnRtE(12) + (float)(gw - hnRtE(24)) * i / (n - 1);
+            float yv = gy + gh - hnRtE(20) - (float)((q->pontos[i] - minimo) * (gh - hnRtE(50)) / (maximo - minimo));
+            if (i > 0) hnRtLinha(p, px0, py0, x, yv, hnRtE(4), cor);
+            px0 = x; py0 = yv;
+        }
+        char txt[40];
+        ftQuotePrecoTexto(maximo, txt, sizeof(txt)); desenharTexto(p, txt, hnRtE(24), gx + hnRtE(10), gy + hnRtE(8), RT_CINZA);
+        ftQuotePrecoTexto(minimo, txt, sizeof(txt)); desenharTexto(p, txt, hnRtE(24), gx + hnRtE(10), gy + gh - hnRtE(34), RT_CINZA);
+    }
+    else hnRtTexto(p, q->baixando ? "Baixando gráfico..." : "Sem gráfico", hnRtE(30), gx, gy + gh / 2 - hnRtE(20), gw, q->baixando ? FT_COR_AMARELO : RT_CINZA, true);
+    y += dh + gap;
+    // Ações
+    int bh = hnRtE(96), b3 = (aw - 2 * gap) / 3;
+    ftRtBotao(p, mx, y, b3, bh, "Atualizar", RT_SELEC, 22, 1, hnRtE(32));
+    ftRtBotao(p, mx + b3 + gap, y, b3, bh, "Copiar", RT_BOTAO, 22, 4, hnRtE(32));
+    ftRtBotao(p, mx + 2 * (b3 + gap), y, b3, bh, "Lista", RT_BOTAO, 22, 3, hnRtE(32));
+    y += bh + gap;
+    if (ftQuoteAviso[0]) { hnRtTexto(p, ftQuoteAviso, hnRtE(26), mx, y, aw, FT_COR_AMARELO, false); y += hnRtE(44); }
+    // Lista
+    int ih = hnRtE(112), vis = (fy - hnRtE(16) - y + gap) / (ih + gap); if (vis < 1) vis = 1;
+    static int off = 0;
+    if (ftQuoteSel < off) off = ftQuoteSel;
+    if (ftQuoteSel >= off + vis) off = ftQuoteSel - vis + 1;
+    if (off > ftQuoteTotal - vis) off = ftQuoteTotal - vis;
+    if (off < 0) off = 0;
+    for (int k = 0; k < vis && off + k < ftQuoteTotal; k++) {
+        int i = off + k, yy = y + k * (ih + gap);
+        FtQuote* a = &ftQuotes[i];
+        bool s = i == ftQuoteSel;
+        hnRtRet(p, mx, yy, aw, ih, s ? 0xFF1E3550u : RT_CARTAO, hnRtE(20));
+        hnRtTexto(p, a->simbolo, hnRtE(36), mx + hnRtE(26), yy + hnRtE(12), aw / 2, s ? 0xFF8FB8FFu : RT_BRANCO, false);
+        hnRtTexto(p, a->nome, hnRtE(24), mx + hnRtE(26), yy + hnRtE(64), aw / 2, RT_CINZA, false);
+        int dx = mx + aw - hnRtE(26);
+        if (a->baixando) { int w = medirLarguraTexto("baixando", hnRtE(28)); desenharTexto(p, "baixando", hnRtE(28), dx - w, yy + hnRtE(38), FT_COR_AMARELO); }
+        else if (a->ok) {
+            char v[64]; snprintf(v, sizeof(v), "R$ %s", a->preco);
+            int w = medirLarguraTexto(v, hnRtE(32)); desenharTexto(p, v, hnRtE(32), dx - w, yy + hnRtE(12), RT_BRANCO);
+            w = medirLarguraTexto(a->variacao, hnRtE(26)); desenharTexto(p, a->variacao, hnRtE(26), dx - w, yy + hnRtE(62), a->variacao[0] == '-' ? FT_COR_VERMELHO : FT_COR_VERDE);
+        }
+        else { int w = medirLarguraTexto("sem dados", hnRtE(28)); desenharTexto(p, "sem dados", hnRtE(28), dx - w, yy + hnRtE(38), FT_COR_VERMELHO); }
+        hnAlvoRegistrar(mx, yy, aw, ih, i, 47);
+    }
+    hnRtAviso(p, fy);
+    // Menus (copiar/print, lista e busca)
+    if (ftQuoteMenu != FT_QMENU_NENHUM) {
+        static char rot[FT_QUOTE_MAX][96]; const char* itens[FT_QUOTE_MAX];
+        int total = 0; const char* titulo = "Menu";
+        if (ftQuoteMenu == FT_QMENU_COPIAR) {
+            titulo = "Copiar ou print";
+            const char* r[4] = { "Copiar título e valor", "Print da tela", "Abrir o teclado com o texto", "Voltar" };
+            for (int i = 0; i < 4; i++) snprintf(rot[total++], 96, "%s", r[i]);
+        }
+        else if (ftQuoteMenu == FT_QMENU_OPCOES) {
+            titulo = "Atualizar, buscar e lista";
+            const char* r[6] = { "Atualizar", "Buscar e adicionar", "Remover o atual", "Subir na lista", "Descer na lista", "Voltar" };
+            for (int i = 0; i < 6; i++) snprintf(rot[total++], 96, "%s", r[i]);
+        }
+        else {
+            titulo = ftQuoteBuscaTexto;
+            for (int i = 0; i < ftQuoteBuscaTotal && total < FT_QUOTE_MAX; i++) {
+                const FtQuoteDef* d = &ftQuoteDefs[ftQuoteBuscaRes[i]];
+                snprintf(rot[total++], 96, "%s - %s", d->simbolo, d->nome);
+            }
+        }
+        for (int i = 0; i < total; i++) itens[i] = rot[i];
+        if (total > 0) ftRtFolha(p, W, H, titulo, itens, total, ftQuoteMenuSel, 49, ftQuoteMenu == FT_QMENU_OPCOES ? 2 : -1);
+    }
+}
+
+static void ftRtCalc(uint32_t* p, int W, int H) {
+    int hh = hnRtCabecalho(p, ftCalcRecurso == 3 ? "Cotações" : ftCalcRecurso == 4 ? "Ações" : "Calculadora", NULL);
+    int fy = hnRtRodape(p, NULL, "Voltar");
+    int mx = hnRtE(28);
+    static const char* abas[5] = { "Básica", "Conversão", "Financ.", "Cotações", "Ações" };
+    int y = ftRtAbas(p, W, hh + hnRtE(20), abas, 5, ftCalcRecurso, 12);
+    if (ftCalcRecurso >= 1) {
+        if (ftCalcRecurso <= 2) ftRtCalcRecurso(p, W, H, y, fy);
+        else ftRtQuote(p, W, H, y, fy);
+        return;
+    }
+    // Visor
+    int vh = hnRtE(250);
+    hnRtRet(p, mx, y, W - 2 * mx, vh, RT_CARTAO, hnRtE(26));
+    hnRtTexto(p, ftCalcExpr[0] ? ftCalcExpr : "Digite uma conta", hnRtE(36), mx + hnRtE(30), y + hnRtE(26), W - 2 * mx - hnRtE(170), RT_CINZA, false);
+    hnRtTexto(p, ftCalcGraus ? "DEG" : "RAD", hnRtE(28), W - mx - hnRtE(120), y + hnRtE(28), hnRtE(100), RT_CINZA, false);
+    if (ftCalc2nd) hnRtTexto(p, "2nd", hnRtE(28), W - mx - hnRtE(120), y + hnRtE(68), hnRtE(100), FT_COR_AMARELO, false);
+    int tamR = hnRtE(96), wr = medirLarguraTexto(ftCalcResultado, tamR);
+    while (wr > W - 2 * mx - hnRtE(60) && tamR > hnRtE(40)) { tamR -= hnRtE(6); wr = medirLarguraTexto(ftCalcResultado, tamR); }
+    desenharTexto(p, ftCalcResultado, tamR, W - mx - hnRtE(30) - wr, y + vh - tamR - hnRtE(36), ftCalcResultado[0] == 'E' ? FT_COR_VERMELHO : RT_BRANCO);
+    y += vh + hnRtE(24);
+    // Teclas: as mesmas da tela deitada (e a mesma navegação pelo controle), redistribuídas na área de baixo.
+    FtCalcTecla lista[FT_CALC_MAX_TECLAS];
+    int n = ftCalcMontarTeclas(lista, FT_CALC_MAX_TECLAS);
+    if (n <= 0) return;
+    int x0 = lista[0].x, y0 = lista[0].y, x1 = lista[0].x + lista[0].w, y1 = lista[0].y + lista[0].h;
+    for (int i = 1; i < n; i++) {
+        if (lista[i].x < x0) x0 = lista[i].x;
+        if (lista[i].y < y0) y0 = lista[i].y;
+        if (lista[i].x + lista[i].w > x1) x1 = lista[i].x + lista[i].w;
+        if (lista[i].y + lista[i].h > y1) y1 = lista[i].y + lista[i].h;
+    }
+    int aw = W - 2 * mx, ah = fy - hnRtE(24) - y;
+    float sx = (float)aw / (x1 - x0), sy = (float)ah / (y1 - y0);
+    for (int i = 0; i < n; i++) {
+        FtCalcTecla* t = &lista[i];
+        int kx = mx + (int)((t->x - x0) * sx), ky = y + (int)((t->y - y0) * sy), kw = (int)(t->w * sx), kh = (int)(t->h * sy);
+        uint32_t cor = RT_BOTAO;
+        if (t->tipo == FT_CT_IGUAL) cor = 0xFF1F7A4Du;
+        else if (t->tipo == FT_CT_LIMPAR) cor = 0xFF6A2735u;
+        else if (t->tipo == FT_CT_2ND || t->tipo == FT_CT_GRAU || t->tipo == FT_CT_CIENTIFICA) cor = 0xFF23384Du;
+        if (i == ftCalcBotao) cor = RT_SELEC;
+        int tam = kh * 2 / 5; if (tam > hnRtE(64)) tam = hnRtE(64);
+        size_t len = strlen(t->rotulo); if (len > 3) tam = tam * 3 / 4;
+        ftRtBotao(p, kx, ky, kw, kh, t->rotulo, cor, 11, i, tam);
+    }
+    hnRtAviso(p, fy);
+}
+
+void ferramentasRenderizarRetrato(uint32_t* p, int W, int H) {
+    ftRtUltimoQuadro = frameContadorGlobal;
+    ftRelogioAtualizar();   // timer e alarmes correm em qualquer tela
+    switch (ftTela) {
+        case FT_TELA_GRAVADOR: ftRtGravador(p, W, H); break;
+        case FT_TELA_RELOGIO: ftRtRelogio(p, W, H); break;
+        case FT_TELA_CALC: ftRtCalc(p, W, H); break;
+        case FT_TELA_AFINADOR: ftRtAfinador(p, W, H); break;
+        case FT_TELA_CAIXA: ftRtCaixa(p, W, H); break;
+        case FT_TELA_TERMINAL: ftRtTerminal(p, W, H); break;
+        case FT_TELA_QR: ftRtQr(p, W, H); break;
+        case FT_TELA_CONTATOS: ftRtContatos(p, W, H); break;
+        case FT_TELA_AGENDA: ftRtAgenda(p, W, H); break;
+        default: ftRtMenu(p, W, H); break;
+    }
+}
+#endif

@@ -68,7 +68,9 @@ enum MenuLevel {
     MENU_GDRIVE,       // BAIXAR > Google Drive (network.cpp)
     MENU_MEET,         // EXTRA > Meet (meet_tela.h)
     MENU_FERRAMENTAS,  // EXTRA > Ferramentas (ferramentas_ps4.h, incluido em extra.cpp)
-    MENU_IPTV          // EXTRA > IPTV (iptv.h, incluido em network.cpp)
+    MENU_IPTV,         // EXTRA > IPTV (iptv.h, incluido em network.cpp)
+    MENU_CONTROLES,    // EXTRA > Controles (controles_tela.h, incluido em network.cpp)
+    MENU_APPS          // EXTRA > Apps instalados (controles_tela.h)
 };
 
 extern MenuLevel menuAtual;

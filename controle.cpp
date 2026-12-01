@@ -441,6 +441,22 @@ void processarNavegacaoDPad(uint32_t botoes) {
 void processarControles(uint32_t botoes, int32_t uId, OrbisImeDialogSetting* imeSetting, uint16_t* imeTitle) {
     static uint32_t botoesAntigos = 0;
     globalUserId = uId;
+    {
+        // Camada global (controles_tela.h): aviso de atualização e menu do navegador ao lado.
+        extern bool hnCamadaControles(uint32_t botoes, uint32_t antigos, int32_t usuario);
+        if (hnCamadaControles(botoes, botoesAntigos, uId)) { botoesAntigos = botoes; return; }
+    }
+    if (menuAtual == MENU_NOTEPAD) {
+        // Bloco de notas estilo Docs (bloco_de_notas.cpp) com os próprios controles.
+        extern bool notepadControles(uint32_t botoes, uint32_t antigos, int32_t usuario);
+        if (notepadControles(botoes, botoesAntigos, uId)) {
+            voltarNavegacao();
+            pCross = pTri = pSquare = pL1 = pR1 = pL2 = false;
+            pCircle = true;
+        }
+        botoesAntigos = botoes;
+        return;
+    }
     { extern void stremioTick(); stremioTick(); }   // Stremio: teclado do addon e torrent esperando o começo
 
     if (processarControlesLeitor(botoes, botoesAntigos)) {
@@ -468,6 +484,21 @@ void processarControles(uint32_t botoes, int32_t uId, OrbisImeDialogSetting* ime
         if (editorImagemAberto) {
             extern bool editorImagemControles(uint32_t botoes, uint32_t antigos, int32_t usuario);
             editorImagemControles(botoes, botoesAntigos, uId);
+            if (botoes & ORBIS_PAD_BUTTON_CROSS) pCross = true;
+            if (botoes & ORBIS_PAD_BUTTON_CIRCLE) pCircle = true;
+            if (botoes & ORBIS_PAD_BUTTON_SQUARE) pSquare = true;
+            if (botoes & ORBIS_PAD_BUTTON_TRIANGLE) pTri = true;
+            if (botoes & ORBIS_PAD_BUTTON_L1) pL1 = true;
+            if (botoes & ORBIS_PAD_BUTTON_R1) pR1 = true;
+            if (botoes & ORBIS_PAD_BUTTON_L2) pL2 = true;
+            botoesAntigos = botoes;
+            return;
+        }
+        // Terminal SSH aberto (ssh_ps4.h): ele usa todos os botões.
+        extern bool sshTerminalAberto;
+        if (sshTerminalAberto) {
+            extern bool sshTerminalControles(uint32_t botoes, uint32_t antigos, int32_t usuario);
+            sshTerminalControles(botoes, botoesAntigos, uId);
             if (botoes & ORBIS_PAD_BUTTON_CROSS) pCross = true;
             if (botoes & ORBIS_PAD_BUTTON_CIRCLE) pCircle = true;
             if (botoes & ORBIS_PAD_BUTTON_SQUARE) pSquare = true;
@@ -510,10 +541,22 @@ void processarControles(uint32_t botoes, int32_t uId, OrbisImeDialogSetting* ime
     if (menuAtual == MENU_FERRAMENTAS) {
         extern bool ferramentasControles(uint32_t, uint32_t, int32_t);
         if (ferramentasControles(botoes, botoesAntigos, uId)) {
-            extern void preencherMenuExtra();
-            menuAtual = MENU_EXTRA;
-            preencherMenuExtra();
-            sel = 9;
+            // Volta pela pilha (o X que abriu as Ferramentas empilhou o EXTRA): sem isso sobrava uma entrada e
+            // era preciso apertar a Bolinha uma vez a mais para sair do EXTRA.
+            voltarNavegacao();   // devolve o EXTRA com o item (Ferramentas ou Gravador) selecionado
+            pCross = pTri = pSquare = pL1 = pR1 = pL2 = false;
+            pCircle = true;
+        }
+        botoesAntigos = botoes;
+        return;
+    }
+    if (menuAtual == MENU_CONTROLES || menuAtual == MENU_APPS) {
+        extern bool controlesControles(uint32_t, uint32_t, int32_t), appsControles(uint32_t, uint32_t, int32_t);
+        if (menuAtual == MENU_CONTROLES ? controlesControles(botoes, botoesAntigos, uId) : appsControles(botoes, botoesAntigos, uId)) {
+            voltarNavegacao();
+            int volta = sel;
+            if (menuAtual == MENU_EXTRA) { extern void preencherMenuExtra(); preencherMenuExtra(); }
+            if (volta < totalItens) sel = volta;
             pCross = pTri = pSquare = pL1 = pR1 = pL2 = false;
             pCircle = true;
         }
@@ -832,7 +875,9 @@ void processarControles(uint32_t botoes, int32_t uId, OrbisImeDialogSetting* ime
                 // 2. PRIORIDADE MÉDIA: Navegação Interna (Explorer, Notepad, Radio specific stop)
                 bool handled = false;
 
-                if (menuAtual == MENU_NOTEPAD) {
+                extern bool extraVoltarGrupo();
+                if (menuAtual == MENU_EXTRA && extraVoltarGrupo()) handled = true;   // dentro de um grupo: volta aos grupos
+                else if (menuAtual == MENU_NOTEPAD) {
                     if (!notepadSomenteLeitura && estadoNotepad == 1) estadoNotepad = 0;
                     else voltarNavegacao();
                     handled = true;
@@ -879,6 +924,10 @@ void processarControles(uint32_t botoes, int32_t uId, OrbisImeDialogSetting* ime
                     handled = true;
                 }
 
+#ifdef HN_ANDROID
+                // Voltar na tela principal pergunta se fecha o app, vai para a tela inicial ou cancela.
+                if (!handled && menuAtual == ROOT) { extern void abrirPerguntaSair(); abrirPerguntaSair(); handled = true; }
+#endif
                 // 3. PRIORIDADE GLOBAL: Voltar de Menu com Persistência
                 if (!handled) {
                     voltarNavegacao();

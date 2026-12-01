@@ -702,6 +702,9 @@ void acaoL2_Explorar() {
 
 void alternarPainelAtivo() { if (visualizandoMidiaImagem) return; if (painelDuplo && !showOpcoes) painelAtivo = (painelAtivo == 0) ? 1 : 0; }
 
+#ifdef HN_ANDROID
+extern "C" void hnPlatPedirAcessoArquivos(void);
+#endif
 void acaoCross_Explorar() {
     if (esperandoNomePasta || esperandoRenomear) return;
     bool ehEsq = (painelDuplo && painelAtivo == 0); MenuLevel mAtual = ehEsq ? menuAtualEsq : menuAtual;
@@ -714,8 +717,20 @@ void acaoCross_Explorar() {
 
     if (mAtual == MENU_EXPLORAR_HOME) {
         char tempBase[256];
-        if (sAtual == 0) strcpy(tempBase, "/data/HyperNeiva"); 
-        else if (sAtual == 1) strcpy(tempBase, "/"); 
+#ifdef HN_ANDROID
+        if (sAtual == 4) {
+            hnPlatPedirAcessoArquivos();
+            snprintf(msgStatus, sizeof(msgStatus), "Ative 'Permitir acesso a todos os arquivos' para o Hyper Neiva e volte.");
+            msgTimer = 400;
+            return;
+        }
+#endif
+        if (sAtual == 0) strcpy(tempBase, "/data/HyperNeiva");
+#ifdef HN_ANDROID
+        else if (sAtual == 1) strcpy(tempBase, "/mnt/interno");
+#else
+        else if (sAtual == 1) strcpy(tempBase, "/");
+#endif
         else if (sAtual == 2) strcpy(tempBase, "/mnt/usb0"); 
         else if (sAtual == 3) strcpy(tempBase, "/mnt/usb1");
         
@@ -779,7 +794,8 @@ void acaoCross_Explorar() {
                     iniciarVideoMP4(caminhoArquivo);
                 }
             }
-            else if (strstr(nomeBlindado, ".txt") || strstr(nomeBlindado, ".xml") || strstr(nomeBlindado, ".json") || strstr(nomeBlindado, ".ini") || strstr(nomeBlindado, ".cfg") || strstr(nomeBlindado, ".log") || strstr(nomeBlindado, ".cpp") || strstr(nomeBlindado, ".h")) {
+            else if (strstr(nomeBlindado, ".txt") || strstr(nomeBlindado, ".xml") || strstr(nomeBlindado, ".json") || strstr(nomeBlindado, ".ini") || strstr(nomeBlindado, ".cfg") || strstr(nomeBlindado, ".log") || strstr(nomeBlindado, ".cpp") || strstr(nomeBlindado, ".h") ||
+                     strstr(nomeBlindado, ".docx") || strstr(nomeBlindado, ".odt") || strstr(nomeBlindado, ".md") || strstr(nomeBlindado, ".csv") || strstr(nomeBlindado, ".srt")) {
                 extern void editarArquivoExistente(const char* pPasta, const char* nArquivo);
                 editarArquivoExistente(pExplorar, nItems[sAtual]);
                 if (ehEsq) menuAtualEsq = MENU_NOTEPAD; else menuAtual = MENU_NOTEPAD;
@@ -851,7 +867,7 @@ void acaoCircle_Explorar() {
             painelAtivo = 1;
         }
         else if (mAtualEsq == MENU_EXPLORAR) {
-            if (strcmp(pExplorarEsq, "/data/HyperNeiva") == 0 || strcmp(pExplorarEsq, "/") == 0 || strcmp(pExplorarEsq, "/mnt/usb0") == 0 || strcmp(pExplorarEsq, "/mnt/usb1") == 0) {
+            if (strcmp(pExplorarEsq, "/data/HyperNeiva") == 0 || strcmp(pExplorarEsq, "/") == 0 || strcmp(pExplorarEsq, "/mnt/interno") == 0 || strcmp(pExplorarEsq, "/mnt/usb0") == 0 || strcmp(pExplorarEsq, "/mnt/usb1") == 0) {
                 menuAtualEsq = MENU_EXPLORAR_HOME;
                 extern int totalItensEsq;
                 totalItensEsq = 0; 

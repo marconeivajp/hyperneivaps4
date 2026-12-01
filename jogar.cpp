@@ -38,7 +38,7 @@
 #include "menu_grafico_cache_grafico.h"
 #include <orbis/libkernel.h> 
 
-#define HN_VERSAO "3.88"
+#define HN_VERSAO "4.24"
 
 extern char msgStatus[128];
 extern int msgTimer;
@@ -4250,7 +4250,11 @@ static void desenharHUD(uint32_t* tela, const Camera& cam, float px, float pz, i
     }
 
     preencherRet(tela, 330, 1012, 1260, 44, 0xDD062348);
+#ifdef HN_ANDROID
+    desenharTexto(tela, "WASD/ANALOGICO ANDAR  SETAS OLHAR  SHIFT/L2 CORRER  ESPACO/R1 PULAR  J/X USAR  O/OPTIONS MENU  ESC SAIR", 18, 300, 1024, 0xFFDCE6F3);
+#else
     desenharTexto(tela, "ANALOGICO ESQ MOVER   DIR OLHAR   L2 CORRER   R1 PULAR   X USAR   OPTIONS MENU   BOLINHA SAIR", 18, 348, 1024, 0xFFDCE6F3);
+#endif
 
     if (dialogoTimer > 0.0f && dialogoAgente >= 0 && dialogoAgente < TOTAL_AGENTES) {
         const DadosAgente& a = agentes[dialogoAgente];
@@ -9314,7 +9318,13 @@ static void jogosEntrada(uint32_t novos, uint32_t segurados, float dt) {
     else jogoAtual = JOGO_MENU;
 }
 
+#ifdef HN_ANDROID
+extern "C" void hnPlatModoJogoTeclado(bool ligar);
+#endif
 static void executar() {
+#ifdef HN_ANDROID
+    hnPlatModoJogoTeclado(true);   // teclado de PC: WASD anda, espaço pula, J usa, Shift corre
+#endif
     float px = 0.0f;
     float pz = 6.8f;
     float yaw = 0.0f;
@@ -10197,6 +10207,9 @@ static void executar() {
     if (tvMidia == TVMIDIA_AUDIO) tocarMusicaNova("PARADO");
     tvPararMidia();
     menuAtual = menuSalvo;
+#ifdef HN_ANDROID
+    hnPlatModoJogoTeclado(false);
+#endif
 
     pararThreadsRender();
 

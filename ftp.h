@@ -8,7 +8,12 @@ struct FtpServer {
     int port;
     char user[64];
     char pass[64];
+    int tipo;          // 0 FTP, 1 SFTP, 2 SSH (terminal + arquivos por SFTP), como no Hyper Neiva de PC
+    char chave[256];   // chave privada SSH no PS4 (opcional; a senha vira a frase da chave)
 };
+#define FTP_TIPO_FTP 0
+#define FTP_TIPO_SFTP 1
+#define FTP_TIPO_SSH 2
 
 extern FtpServer listaServidoresFTP[100];
 extern int totalServidoresFTP;

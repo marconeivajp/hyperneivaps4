@@ -511,19 +511,31 @@ bool bridge_iniciar(const char* caminho_core, const char* caminho_rom) {
     if (nucleo) snprintf(caminhoPrx, sizeof(caminhoPrx), "/data/HyperNeiva/nucleos/%s_libretro.prx", nucleo);
     usarMapaPadrao = !ehGBA;
     struct stat infoPrx;
-    if (nucleo && stat(caminhoPrx, &infoPrx) == 0 && carregarNucleoPrx(caminhoPrx)) {
+#if defined(HN_ANDROID) || defined(HN_WINDOWS)
+    bool temPrx = true;   // Android: o núcleo vem no APK (lib<nome>_libretro.so) e o hn_plat carrega pelo nome
+    const bool gbaSemEmbutido = true;
+#else
+    bool temPrx = stat(caminhoPrx, &infoPrx) == 0;
+    const bool gbaSemEmbutido = false;
+#endif
+    if (nucleo && temPrx && carregarNucleoPrx(caminhoPrx)) {
         printf("[BRIDGE] Usando nucleo %s\n", caminhoPrx);
         snprintf(msgStatus, sizeof(msgStatus), "NUCLEO: %s", nucleo);
         msgTimer = 240;
     }
-    else if (!ehGBA && nucleo && (!caminho_core || !caminho_core[0])) {
+    else if ((!ehGBA || gbaSemEmbutido) && nucleo && (!caminho_core || !caminho_core[0])) {
         char erro[200];
         snprintf(erro, sizeof(erro), "FALTA O NUCLEO %s_libretro.prx EM /data/HyperNeiva/nucleos", nucleo);
         registrarNucleo("NUCLEO %s ausente (%d)", caminhoPrx, 0);
         parar_bridge(erro);
         return false;
     }
+#if defined(HN_ANDROID) || defined(HN_WINDOWS)
+    else if (false) {   // o mgba embutido é só do PS4; no Android o GBA usa o núcleo separado
+#else
     else if (ehGBA) {
+#endif
+#if !defined(HN_ANDROID) && !defined(HN_WINDOWS)
         printf("[BRIDGE] Usando modo ESTATICO para GBA\n");
         retro_init_ptr = retro_init;
         retro_deinit_ptr = retro_deinit;
@@ -550,6 +562,7 @@ bool bridge_iniciar(const char* caminho_core, const char* caminho_rom) {
         retro_get_memory_data_ptr = retro_get_memory_data;
         retro_get_memory_size_ptr = retro_get_memory_size;
         static_core_active = true;
+#endif
     } else {
         printf("[BRIDGE] Usando modo DINAMICO para: %s\n", caminho_core);
         core_handle = dlopen(caminho_core, RTLD_LAZY);
